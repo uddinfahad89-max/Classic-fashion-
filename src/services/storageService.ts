@@ -2886,7 +2886,8 @@ class StorageService {
 
   saveBarcodeCustomDesign(design: Partial<BarcodeLabelConfig>): void {
     try {
-      localStorage.setItem('pos_barcode_custom_design_v2', JSON.stringify(design));
+      const existing = this.getBarcodeCustomDesign() || {};
+      localStorage.setItem('pos_barcode_custom_design_v2', JSON.stringify({ ...existing, ...design }));
     } catch (e) {
       console.warn('Failed to save barcode custom design:', e);
     }

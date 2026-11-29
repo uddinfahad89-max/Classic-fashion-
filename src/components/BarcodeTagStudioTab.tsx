@@ -222,14 +222,14 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
       borderStyle: 'single',
       headerStyle: 'underline',
       priceStyle: 'standard',
-      barcodeHeight: 'standard',
-      barcodeThickness: 'medium',
+      barcodeHeight: 'tall',
+      barcodeThickness: 'thick',
       showBarcodeText: true,
       barcodeNumberFont: 'sans',
       barcodeNumberSize: 'normal',
       cornerRadius: 'medium',
       titleFontSize: 'medium',
-      storeHeaderFontSize: 15,
+      storeHeaderFontSize: 16,
       textAlign: 'center',
       showStorePhone: false,
       showDiscountBadge: false,
@@ -239,36 +239,52 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
       cleanWhiteMode: true,
       mrpPrefix: 'MRP: Rs. ',
       mrpOffset: 0,
-      // Custom TSPL Barcode Label Editor defaults (50mm x 25mm = 400 x 200 dots)
+      // Custom TSPL Barcode Label Editor defaults matching exact photo layout (50mm x 25mm = 400 x 200 dots)
       tsplDirection: '0,0',
       tsplAlign: 'center',
-      tsplShopY: 20,
+      tsplShopX: 4,
+      tsplShopY: 33,
       tsplShopFont: '3',
-      tsplBarcodeY: 52,
-      tsplBarcodeHeight: 40,
+      tsplBarcodeY: 60,
+      tsplBarcodeHeight: 58,
       tsplBarcodeRatio: '2:3',
-      tsplPriceY: 142,
+      tsplPriceY: 148,
       tsplPriceFont: '3',
-      tsplCustomX: false,
+      tsplCustomX: true,
     };
     if (saved) {
       const cleanCustomOffer = (saved.customOfferText || '').replace(/save.*29.*%?/gi, '').trim();
       const cleanedFooter = (saved.footerNote || '').replace(/100%\s*(pure\s*)?cotton/gi, '').trim();
       const cleanedItem = (saved.itemName || '').replace(/^cotton saree$/i, '').trim();
-      const restoredShopFont = saved.tsplShopFont || '3';
-      const restoredHeaderPx =
-        typeof saved.storeHeaderFontSize === 'number' && !isNaN(saved.storeHeaderFontSize)
-          ? Math.max(8, Math.min(26, saved.storeHeaderFontSize))
-          : restoredShopFont === '1'
-          ? 10
-          : restoredShopFont === '2'
-          ? 12
-          : restoredShopFont === '4'
-          ? 21
-          : 15;
+
+      let shouldSnapToPhotoPos = false;
+      try {
+        if (!localStorage.getItem('pos_barcode_photo_pos_v2')) {
+          shouldSnapToPhotoPos = true;
+          localStorage.setItem('pos_barcode_photo_pos_v2', '1');
+        }
+      } catch {}
+
+      const restoredShopFont = shouldSnapToPhotoPos ? '3' : (saved.tsplShopFont || '3');
+      const restoredHeaderPx = shouldSnapToPhotoPos
+        ? 16
+        : typeof saved.storeHeaderFontSize === 'number' && !isNaN(saved.storeHeaderFontSize)
+        ? Math.max(8, Math.min(26, saved.storeHeaderFontSize))
+        : restoredShopFont === '1'
+        ? 10
+        : restoredShopFont === '2'
+        ? 12
+        : restoredShopFont === '4'
+        ? 21
+        : 16;
+      const restoredQuantity =
+        typeof saved.quantity === 'number' && Number.isFinite(saved.quantity) && saved.quantity >= 1
+          ? Math.min(500, Math.round(saved.quantity))
+          : defaults.quantity;
       return {
         ...defaults,
         ...saved,
+        quantity: restoredQuantity,
         itemName: cleanedItem,
         footerNote: cleanedFooter,
         showFooterNote: Boolean(cleanedFooter),
@@ -276,26 +292,49 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
         customOfferText: cleanCustomOffer,
         cleanWhiteMode: saved.cleanWhiteMode !== false,
         storeHeaderFontSize: restoredHeaderPx,
-        tsplDirection: saved.tsplDirection || '0,0',
-        tsplAlign: saved.tsplAlign || 'center',
-        tsplCustomX: Boolean(saved.tsplCustomX),
-        tsplShopX: saved.tsplShopX,
-        tsplBarcodeX: saved.tsplBarcodeX,
-        tsplPriceX: saved.tsplPriceX,
-        tsplShopY: saved.tsplShopY ?? 20,
+        tsplDirection: shouldSnapToPhotoPos ? '0,0' : (saved.tsplDirection || '0,0'),
+        tsplAlign: shouldSnapToPhotoPos ? 'center' : (saved.tsplAlign || 'center'),
+        tsplCustomX: shouldSnapToPhotoPos ? true : Boolean(saved.tsplCustomX),
+        tsplShopX: shouldSnapToPhotoPos ? 4 : saved.tsplShopX,
+        tsplBarcodeX: shouldSnapToPhotoPos ? undefined : saved.tsplBarcodeX,
+        tsplPriceX: shouldSnapToPhotoPos ? undefined : saved.tsplPriceX,
+        tsplShopY: shouldSnapToPhotoPos ? 33 : (saved.tsplShopY ?? 33),
         tsplShopFont: restoredShopFont,
-        tsplBarcodeY: saved.tsplBarcodeY ?? 52,
-        tsplBarcodeHeight: saved.tsplBarcodeHeight ?? 40,
-        tsplBarcodeRatio: saved.tsplBarcodeRatio || '2:3',
-        tsplPriceY: saved.tsplPriceY ?? 142,
-        tsplPriceFont: saved.tsplPriceFont || '3',
+        tsplBarcodeY: shouldSnapToPhotoPos ? 60 : (saved.tsplBarcodeY ?? 60),
+        tsplBarcodeHeight: shouldSnapToPhotoPos ? 58 : (saved.tsplBarcodeHeight ?? 58),
+        tsplBarcodeWidthDots: shouldSnapToPhotoPos ? undefined : saved.tsplBarcodeWidthDots,
+        tsplBarcodeRatio: shouldSnapToPhotoPos ? '2:3' : (saved.tsplBarcodeRatio || '2:3'),
+        barcodeHeight: shouldSnapToPhotoPos ? 'tall' : (saved.barcodeHeight || 'tall'),
+        barcodeThickness: shouldSnapToPhotoPos ? 'thick' : (saved.barcodeThickness || 'thick'),
+        tsplPriceY: shouldSnapToPhotoPos ? 148 : (saved.tsplPriceY ?? 148),
+        tsplPriceFont: shouldSnapToPhotoPos ? '3' : (saved.tsplPriceFont || '3'),
       };
     }
     return defaults;
   });
 
+  const lastValidQuantityRef = useRef<number>(
+    Math.max(1, Math.min(500, Math.round(labelConfig.quantity || 1)))
+  );
+  useEffect(() => {
+    if (
+      typeof labelConfig.quantity === 'number' &&
+      Number.isFinite(labelConfig.quantity) &&
+      labelConfig.quantity >= 1
+    ) {
+      lastValidQuantityRef.current = Math.min(500, Math.round(labelConfig.quantity));
+    }
+  }, [labelConfig.quantity]);
+
   // Dynamically persist X and Y coordinates and label config whenever elements are dragged or modified
   useEffect(() => {
+    const persistedQuantity =
+      typeof labelConfig.quantity === 'number' &&
+      Number.isFinite(labelConfig.quantity) &&
+      labelConfig.quantity >= 1
+        ? Math.min(500, Math.round(labelConfig.quantity))
+        : Math.max(1, Math.min(500, Math.round(lastValidQuantityRef.current || 1)));
+
     storageService.saveBarcodeCustomDesign({
       storeName: labelConfig.storeName,
       itemName: labelConfig.itemName,
@@ -303,6 +342,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
       barcodeType: labelConfig.barcodeType,
       mrp: labelConfig.mrp,
       salePrice: labelConfig.salePrice,
+      quantity: persistedQuantity,
       layoutStyle: labelConfig.layoutStyle,
       borderStyle: labelConfig.borderStyle,
       headerStyle: labelConfig.headerStyle,
@@ -509,6 +549,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
   const [activeProductId, setActiveProductId] = useState<string | null>(() => selectedProduct?.id || null);
   const lastSelectedProductIdRef = useRef<string | null>(selectedProduct?.id || null);
   const lastSelectedSignatureRef = useRef<string | null>(null);
+  const justResetPricesRef = useRef<boolean>(false);
 
   // Cost-encoded SKU generator helper matching ProductStockModal:
   // [1-2 Alphabets] + [1st digit of Cost] + [6 Middle Digits] + [Remaining digits of Cost]
@@ -674,6 +715,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
 
     if (savedProd?.id) {
       lastSelectedProductIdRef.current = savedProd.id;
+      lastSelectedSignatureRef.current = `${savedProd.id}|${savedProd.name}|${savedProd.price}|${savedProd.purchasePrice ?? ''}|${savedProd.stock ?? ''}|${savedProd.barcode ?? ''}|${savedProd.updatedAt ?? ''}`;
       setActiveProductId(savedProd.id);
       if (cleanBarcode) {
         firebaseService.syncBarcode({
@@ -732,6 +774,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
   };
 
   const handlePurchasePriceChange = (valStr: string) => {
+    justResetPricesRef.current = false;
     const raw = valStr.trim();
     const numVal = raw === '' ? undefined : (isNaN(Number(raw)) ? undefined : Number(raw));
     const newSku = getEncodedSku(numVal, labelConfig.itemName, autoSkuSeed, labelConfig.barcodeValue);
@@ -1001,10 +1044,11 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
           headerStyle: 'minimal',
           borderStyle: 'none',
           priceStyle: 'standard',
-          barcodeHeight: 'standard',
-          barcodeThickness: 'medium',
+          barcodeHeight: 'tall',
+          barcodeThickness: 'thick',
           cornerRadius: 'none',
           titleFontSize: 'medium',
+          storeHeaderFontSize: 16,
           textAlign: 'center',
           showBorder: false,
           showBarcodeText: true,
@@ -1018,6 +1062,20 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
           showMrp: true,
           showSalePrice: false,
           cleanWhiteMode: true,
+          tsplDirection: '0,0',
+          tsplAlign: 'center',
+          tsplCustomX: true,
+          tsplShopX: 4,
+          tsplShopY: 33,
+          tsplShopFont: '3',
+          tsplBarcodeX: undefined,
+          tsplBarcodeY: 60,
+          tsplBarcodeHeight: 58,
+          tsplBarcodeWidthDots: undefined,
+          tsplBarcodeRatio: '2:3',
+          tsplPriceX: undefined,
+          tsplPriceY: 148,
+          tsplPriceFont: '3',
         };
       } else if (theme === 'classic') {
         updated = {
@@ -1148,6 +1206,10 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
       showBatch: labelConfig.showBatch,
       showFooterNote: labelConfig.showFooterNote,
       mrpOffset: labelConfig.mrpOffset,
+      quantity:
+        labelConfig.quantity >= 1
+          ? Math.min(500, Math.round(labelConfig.quantity))
+          : Math.max(1, lastValidQuantityRef.current || 1),
     };
     storageService.saveBarcodeCustomDesign(toSave);
     onShowToast(
@@ -1173,8 +1235,21 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
       barcodeNumberSize: 'normal',
       cornerRadius: 'medium',
       titleFontSize: 'medium',
-      storeHeaderFontSize: 12,
-      tsplShopFont: '2',
+      storeHeaderFontSize: 16,
+      tsplShopFont: '3',
+      tsplDirection: '0,0',
+      tsplAlign: 'center',
+      tsplCustomX: true,
+      tsplShopX: 4,
+      tsplShopY: 33,
+      tsplBarcodeX: undefined,
+      tsplBarcodeY: 60,
+      tsplBarcodeHeight: 58,
+      tsplBarcodeWidthDots: undefined,
+      tsplBarcodeRatio: '2:3',
+      tsplPriceX: undefined,
+      tsplPriceY: 148,
+      tsplPriceFont: '3',
       textAlign: 'center',
       showStorePhone: false,
       showDiscountBadge: false,
@@ -1221,7 +1296,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
         showSize: false,
         barcodeValue: prev.barcodeValue || '2857854050000',
         barcodeType: 'CODE128',
-        mrp: 5999,
+        mrp: prev.mrp ?? 3000,
         showMrp: true,
         showSalePrice: false,
         batchOrDate: '',
@@ -1236,6 +1311,23 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
         headerStyle: 'minimal',
         priceStyle: 'standard',
         cornerRadius: 'none',
+        storeHeaderFontSize: 16,
+        barcodeHeight: 'tall',
+        barcodeThickness: 'thick',
+        tsplDirection: '0,0',
+        tsplAlign: 'center',
+        tsplCustomX: true,
+        tsplShopX: 4,
+        tsplShopY: 33,
+        tsplShopFont: '3',
+        tsplBarcodeX: undefined,
+        tsplBarcodeY: 60,
+        tsplBarcodeHeight: 58,
+        tsplBarcodeWidthDots: undefined,
+        tsplBarcodeRatio: '2:3',
+        tsplPriceX: undefined,
+        tsplPriceY: 148,
+        tsplPriceFont: '3',
       }));
       setShowPunchHole(false);
       onShowToast(
@@ -1451,13 +1543,19 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
         </style>
       `;
 
-      const copyCount = Math.max(1, labelConfig.quantity || 1);
+      const copyCount = Math.max(
+        1,
+        Math.min(500, Math.round(labelConfig.quantity >= 1 ? labelConfig.quantity : lastValidQuantityRef.current || 1))
+      );
+      lastValidQuantityRef.current = copyCount;
+      storageService.saveBarcodeCustomDesign({ quantity: copyCount });
       for (let i = 0; i < copyCount; i++) {
         html += `<div class="label-page"><img src="${imgUrl}" /></div>`;
       }
 
       printContainer.innerHTML = html;
       window.print();
+      resetPricesAfterPrint();
       onShowToast(isBn ? `${copyCount} টি স্টিকার প্রিন্ট পাঠানো হয়েছে` : `${copyCount} stickers sent to print!`, 'success');
     } catch (e) {
       console.error('Label print error:', e);
@@ -2161,8 +2259,69 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
     }
   };
 
+  const resetPricesAfterPrint = () => {
+    justResetPricesRef.current = true;
+    setLabelConfig((prev) => ({
+      ...prev,
+      salePrice: 0,
+      mrp: 0,
+      purchasePrice: 0,
+    }));
+    storageService.saveBarcodeCustomDesign({
+      salePrice: 0,
+      mrp: 0,
+      purchasePrice: 0,
+    });
+  };
+
+  const resolvePrintQuantity = () => {
+    const qty = Math.max(
+      1,
+      Math.min(500, Math.round(labelConfig.quantity >= 1 ? labelConfig.quantity : lastValidQuantityRef.current || 1))
+    );
+    lastValidQuantityRef.current = qty;
+    storageService.saveBarcodeCustomDesign({ quantity: qty });
+    if (labelConfig.quantity !== qty) {
+      setLabelConfig((prev) => ({ ...prev, quantity: qty }));
+    }
+    return qty;
+  };
+
+  const buildTsplCommandForCopies = (copies: number) =>
+    thermalPrinterService.generateTsplCommandString({
+      storeName: labelConfig.storeName,
+      itemName: labelConfig.itemName,
+      barcodeValue: labelConfig.barcodeValue,
+      barcodeType: labelConfig.barcodeType,
+      mrp: labelConfig.mrp,
+      salePrice: labelConfig.salePrice,
+      pricePrefix: tsplLayout.pricePrefix,
+      widthMm: 50,
+      heightMm: 25,
+      copies,
+      showStoreName: labelConfig.showStoreName,
+      showItemName: labelConfig.showItemName,
+      showPrice: labelConfig.showMrp || labelConfig.showSalePrice,
+      showBarcode: labelConfig.showBarcode,
+      direction: tsplLayout.direction,
+      alignment: tsplLayout.align,
+      shopX: tsplLayout.shopX,
+      shopY: tsplLayout.shopY,
+      shopFont: tsplLayout.shopFont,
+      barcodeX: tsplLayout.barcodeX,
+      barcodeY: tsplLayout.barcodeY,
+      barcodeHeight: tsplLayout.barcodeHeight,
+      barcodeRatio: tsplLayout.barcodeRatio,
+      priceX: tsplLayout.priceX,
+      priceY: tsplLayout.priceY,
+      priceFont: tsplLayout.priceFont,
+      density: darknessMode === 'extra_dark' ? 14 : darknessMode === 'dark' ? 12 : 9,
+      speed: 2,
+    });
+
   // Direct Native TSPL Hardware Command Print
   const handleNativeTsplPrint = async () => {
+    const targetCopies = resolvePrintQuantity();
     syncLabelToInventory();
     try {
       if (!thermalPrinterService.getIsConnected()) {
@@ -2174,16 +2333,18 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
       }
       onShowToast(
         isBn
-          ? `৫০×২৫ মিমি নেটিভ TSPL কমান্ড পাঠানো হচ্ছে (${labelConfig.quantity}টি)...`
-          : `Sending native TSPL command (${labelConfig.quantity} label(s))...`,
+          ? `৫০×২৫ মিমি নেটিভ TSPL কমান্ড পাঠানো হচ্ছে (${targetCopies}টি)...`
+          : `Sending native TSPL command (${targetCopies} label(s))...`,
         'info'
       );
-      const res = await thermalPrinterService.printNativeTsplViaBluetooth(liveTsplCommand);
+      const tsplCmd = buildTsplCommandForCopies(targetCopies);
+      const res = await thermalPrinterService.printNativeTsplViaBluetooth(tsplCmd);
       if (res.success) {
+        resetPricesAfterPrint();
         onShowToast(
           isBn
-            ? `✅ ৫০×২৫ মিমি ${labelConfig.quantity}টি TSPL স্টিকার প্রিন্ট সম্পন্ন!`
-            : `✅ ${labelConfig.quantity} TSPL label(s) printed successfully!`,
+            ? `✅ ৫০×২৫ মিমি ${targetCopies}টি TSPL স্টিকার প্রিন্ট সম্পন্ন!`
+            : `✅ ${targetCopies} TSPL label(s) printed successfully!`,
           'success'
         );
       } else {
@@ -2206,6 +2367,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
 
   // Direct Bluetooth BLE Stream to Thermal Printer (50x25mm Label Sticker / ESC/POS / TSPL)
   const handleBtThermalPrint = async () => {
+    const printCopies = resolvePrintQuantity();
     syncLabelToInventory();
     setIsBtPrinting(true);
 
@@ -2227,19 +2389,21 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
       const sizeLabel = paperRollWidth === '50mm_label' ? '৫০×২৫ মিমি ' : '';
       onShowToast(
         isBn
-          ? `ব্লুটুথ থার্মাল প্রিন্টারে ${sizeLabel}${labelConfig.quantity}টি স্টিকার পাঠানো হচ্ছে (${printerProtocol.toUpperCase()})...`
-          : `Streaming ${sizeLabel}${labelConfig.quantity} label(s) to Bluetooth printer (${printerProtocol.toUpperCase()})...`,
+          ? `ব্লুটুথ থার্মাল প্রিন্টারে ${sizeLabel}${printCopies}টি স্টিকার পাঠানো হচ্ছে (${printerProtocol.toUpperCase()})...`
+          : `Streaming ${sizeLabel}${printCopies} label(s) to Bluetooth printer (${printerProtocol.toUpperCase()})...`,
         'info'
       );
 
       // When TSPL protocol or 50x25mm label roll is active, send the generated native TSPL string directly!
       if (printerProtocol === 'tspl' || paperRollWidth === '50mm_label') {
-        const result = await thermalPrinterService.printNativeTsplViaBluetooth(liveTsplCommand);
+        const tsplCmd = buildTsplCommandForCopies(printCopies);
+        const result = await thermalPrinterService.printNativeTsplViaBluetooth(tsplCmd);
         if (result.success) {
+          resetPricesAfterPrint();
           onShowToast(
             isBn
-              ? `✅ ${sizeLabel}${labelConfig.quantity}টি TSPL বারকোড স্টিকার প্রিন্ট হয়েছে!`
-              : `✅ ${sizeLabel}${labelConfig.quantity} TSPL barcode label(s) printed!`,
+              ? `✅ ${sizeLabel}${printCopies}টি TSPL বারকোড স্টিকার প্রিন্ট হয়েছে!`
+              : `✅ ${sizeLabel}${printCopies} TSPL barcode label(s) printed!`,
             'success'
           );
         } else {
@@ -2254,7 +2418,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
 
       const threshold = darknessMode === 'extra_dark' ? 145 : darknessMode === 'dark' ? 160 : 175;
 
-      const printCopies = Math.max(1, labelConfig.quantity || 1);
       const result = await thermalPrinterService.printLabelBitmapViaBluetooth(
         canvas,
         printCopies,
@@ -2267,6 +2430,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
       );
 
       if (result.success) {
+        resetPricesAfterPrint();
         onShowToast(
           isBn
             ? `✅ ${sizeLabel}${printCopies}টি বারকোড স্টিকার ব্লুটুথ প্রিন্টারে প্রিন্ট হয়েছে!`
@@ -2288,10 +2452,13 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
   const handleRawBTPrint = async () => {
     if (!labelPreviewRef.current) return;
     try {
+      const targetCopies = resolvePrintQuantity();
+      syncLabelToInventory();
       onShowToast(isBn ? 'RawBT অ্যাপে পাঠানো হচ্ছে...' : 'Sending to RawBT app...', 'info');
       const canvas = await captureLabelCanvas(2.5);
       if (!canvas) throw new Error('Preview not ready');
-      thermalPrinterService.printLabelViaRawBT(canvas, Math.max(1, labelConfig.quantity || 1), paperRollWidth);
+      thermalPrinterService.printLabelViaRawBT(canvas, targetCopies, paperRollWidth);
+      resetPricesAfterPrint();
     } catch (e: any) {
       console.error('RawBT print error:', e);
       onShowToast(isBn ? 'RawBT ওপেন করতে সমস্যা হয়েছে' : 'RawBT open failed', 'error');
@@ -2686,7 +2853,11 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                           type="number"
                           min="0"
                           value={labelConfig.salePrice !== undefined && labelConfig.salePrice !== null ? labelConfig.salePrice : ''}
+                          onFocus={(e) => {
+                            if (Number(e.target.value) === 0) e.target.select();
+                          }}
                           onChange={(e) => {
+                            justResetPricesRef.current = false;
                             const raw = e.target.value;
                             const val = raw === '' ? undefined : (isNaN(Number(raw)) ? undefined : Number(raw));
                             setLabelConfig((prev) => ({
@@ -2696,7 +2867,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                             }));
                           }}
                           onBlur={() => {
-                            if (labelConfig.itemName?.trim() || activeProductId) {
+                            if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
                               autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
                             }
                           }}
@@ -2735,9 +2906,12 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                           type="number"
                           min="0"
                           value={labelConfig.purchasePrice !== undefined && labelConfig.purchasePrice !== null ? labelConfig.purchasePrice : ''}
+                          onFocus={(e) => {
+                            if (Number(e.target.value) === 0) e.target.select();
+                          }}
                           onChange={(e) => handlePurchasePriceChange(e.target.value)}
                           onBlur={() => {
-                            if (labelConfig.itemName?.trim() || activeProductId) {
+                            if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
                               autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
                             }
                           }}
@@ -3067,13 +3241,17 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                     <input
                       type="number"
                       value={labelConfig.mrp !== undefined && labelConfig.mrp !== null ? labelConfig.mrp : ''}
+                      onFocus={(e) => {
+                        if (Number(e.target.value) === 0) e.target.select();
+                      }}
                       onChange={(e) => {
+                        justResetPricesRef.current = false;
                         const raw = e.target.value;
                         const val = raw === '' ? undefined : (isNaN(Number(raw)) ? undefined : Number(raw));
                         setLabelConfig((prev) => ({ ...prev, mrp: val }));
                       }}
                       onBlur={() => {
-                        if (labelConfig.itemName?.trim() || activeProductId) {
+                        if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
                           autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
                         }
                       }}
@@ -3110,7 +3288,11 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                     <input
                       type="number"
                       value={labelConfig.salePrice !== undefined && labelConfig.salePrice !== null ? labelConfig.salePrice : ''}
+                      onFocus={(e) => {
+                        if (Number(e.target.value) === 0) e.target.select();
+                      }}
                       onChange={(e) => {
+                        justResetPricesRef.current = false;
                         const raw = e.target.value;
                         const val = raw === '' ? undefined : (isNaN(Number(raw)) ? undefined : Number(raw));
                         setLabelConfig((prev) => ({
@@ -3119,7 +3301,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                         }));
                       }}
                       onBlur={() => {
-                        if (labelConfig.itemName?.trim() || activeProductId) {
+                        if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
                           autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
                         }
                       }}
@@ -3156,9 +3338,12 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                     <input
                       type="number"
                       value={labelConfig.purchasePrice !== undefined && labelConfig.purchasePrice !== null ? labelConfig.purchasePrice : ''}
+                      onFocus={(e) => {
+                        if (Number(e.target.value) === 0) e.target.select();
+                      }}
                       onChange={(e) => handlePurchasePriceChange(e.target.value)}
                       onBlur={() => {
-                        if (labelConfig.itemName?.trim() || activeProductId) {
+                        if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
                           autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
                         }
                       }}
@@ -5080,34 +5265,43 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                   <div className="flex items-center justify-between gap-1 bg-stone-100 border border-stone-300 rounded-xl p-1 shadow-2xs">
                     <button
                       type="button"
-                      onClick={() => setLabelConfig((prev) => ({ ...prev, quantity: Math.max(1, (prev.quantity || 1) - 1) }))}
+                      onClick={() => {
+                        const base = labelConfig.quantity >= 1 ? labelConfig.quantity : lastValidQuantityRef.current || 1;
+                        const nextQty = Math.max(1, base - 1);
+                        lastValidQuantityRef.current = nextQty;
+                        setLabelConfig((prev) => ({ ...prev, quantity: nextQty }));
+                      }}
                       className="w-8 h-8 flex items-center justify-center rounded-lg bg-white hover:bg-stone-200 active:scale-95 text-stone-800 font-black text-sm cursor-pointer shadow-2xs shrink-0"
                       title={isBn ? 'কমান' : 'Decrease'}
                     >
                       -
                     </button>
                     <input
-                      type="number"
+                      type="text"
                       inputMode="numeric"
-                      min="1"
-                      max="500"
-                      value={labelConfig.quantity === 0 ? '' : labelConfig.quantity}
+                      pattern="[0-9]*"
+                      value={labelConfig.quantity === 0 ? '' : String(labelConfig.quantity)}
                       onFocus={(e) => e.target.select()}
                       onChange={(e) => {
-                        const raw = e.target.value;
+                        const raw = bengaliToEnglishDigits(e.target.value).replace(/\D/g, '');
                         if (raw === '') {
                           setLabelConfig((prev) => ({ ...prev, quantity: 0 }));
                         } else {
                           const parsed = parseInt(raw, 10);
                           if (!isNaN(parsed)) {
-                            setLabelConfig((prev) => ({ ...prev, quantity: Math.min(500, Math.max(0, parsed)) }));
+                            const clamped = Math.min(500, Math.max(0, parsed));
+                            if (clamped >= 1) {
+                              lastValidQuantityRef.current = clamped;
+                            }
+                            setLabelConfig((prev) => ({ ...prev, quantity: clamped }));
                           }
                         }
                       }}
                       onBlur={() => {
+                        const fallbackQty = Math.max(1, lastValidQuantityRef.current || 1);
                         setLabelConfig((prev) => ({
                           ...prev,
-                          quantity: prev.quantity && prev.quantity >= 1 ? prev.quantity : 1,
+                          quantity: prev.quantity && prev.quantity >= 1 ? prev.quantity : fallbackQty,
                         }));
                       }}
                       className="w-14 sm:w-16 h-8 text-center text-sm sm:text-base font-mono font-black text-stone-900 bg-white border border-stone-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -5115,7 +5309,12 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                     />
                     <button
                       type="button"
-                      onClick={() => setLabelConfig((prev) => ({ ...prev, quantity: (prev.quantity || 1) + 1 }))}
+                      onClick={() => {
+                        const base = labelConfig.quantity >= 1 ? labelConfig.quantity : lastValidQuantityRef.current || 1;
+                        const nextQty = Math.min(500, base + 1);
+                        lastValidQuantityRef.current = nextQty;
+                        setLabelConfig((prev) => ({ ...prev, quantity: nextQty }));
+                      }}
                       className="w-8 h-8 flex items-center justify-center rounded-lg bg-white hover:bg-stone-200 active:scale-95 text-stone-800 font-black text-sm cursor-pointer shadow-2xs shrink-0"
                       title={isBn ? 'বাড়ান' : 'Increase'}
                     >
@@ -5156,7 +5355,10 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                     <button
                       key={num}
                       type="button"
-                      onClick={() => setLabelConfig((prev) => ({ ...prev, quantity: num }))}
+                      onClick={() => {
+                        lastValidQuantityRef.current = num;
+                        setLabelConfig((prev) => ({ ...prev, quantity: num }));
+                      }}
                       className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold transition-all cursor-pointer ${
                         labelConfig.quantity === num
                           ? 'bg-indigo-600 text-white shadow-2xs'

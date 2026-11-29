@@ -1916,7 +1916,7 @@ export class ThermalPrinterService {
     }
 
     try {
-      const safeCopies = Math.max(1, Math.min(copies, 50));
+      const safeCopies = Math.max(1, Math.min(Math.round(copies || 1), 500));
 
       // TSPL Protocol for dedicated label printers (Xprinter, Rongta, etc.)
       if (protocol === 'tspl') {
@@ -1996,7 +1996,7 @@ export class ThermalPrinterService {
         isLabel,
         invertPolarity
       );
-      const safeCopies = Math.max(1, Math.min(copies, 20));
+      const safeCopies = Math.max(1, Math.min(Math.round(copies || 1), 500));
 
       let allBytes: Uint8Array;
       if (safeCopies === 1) {
