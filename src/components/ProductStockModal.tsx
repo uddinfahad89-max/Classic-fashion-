@@ -202,10 +202,17 @@ export const ProductStockModal: React.FC<ProductStockModalProps> = ({
   );
   const [unit, setUnit] = useState('Pcs');
   const [searchQuery, setSearchQuery] = useState('');
+  const [showLowStockOnly, setShowLowStockOnly] = useState(false);
   const [quickAddStockId, setQuickAddStockId] = useState<string | null>(null);
   const [quickAddStockQty, setQuickAddStockQty] = useState('');
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+
+  const lowStockLimit = settings.lowStockThreshold ?? 5;
+  const lowStockCount = useMemo(
+    () => products.filter((p) => (Number(p.stock) || 0) <= lowStockLimit).length,
+    [products, lowStockLimit]
+  );
 
   // Stable effective barcode so the previewed barcode and saved barcode are 100% identical
   const effectiveFormBarcode = useMemo(() => {
@@ -273,13 +280,17 @@ export const ProductStockModal: React.FC<ProductStockModalProps> = ({
     };
 
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return sortStockFirst(products);
+    const baseList = showLowStockOnly
+      ? products.filter((p) => (Number(p.stock) || 0) <= lowStockLimit)
+      : products;
+
+    if (!q) return sortStockFirst(baseList);
 
     // Sort: products starting with the query come first, then partial matches (in-stock items first within each group)
     const startsWith: ProductStockItem[] = [];
     const contains: ProductStockItem[] = [];
 
-    for (const p of products) {
+    for (const p of baseList) {
       const pName = p.name.toLowerCase();
       const pCode = (p.barcode || '').toLowerCase();
       if (pName.startsWith(q) || (pCode && pCode === q)) {
@@ -293,7 +304,7 @@ export const ProductStockModal: React.FC<ProductStockModalProps> = ({
       }
     }
     return [...sortStockFirst(startsWith), ...sortStockFirst(contains)];
-  }, [products, searchQuery]);
+  }, [products, searchQuery, showLowStockOnly, lowStockLimit]);
 
   const totalProducts = products.length;
   const totalStockUnits = useMemo(
@@ -940,15 +951,32 @@ export const ProductStockModal: React.FC<ProductStockModalProps> = ({
             </div>
 
             {products.length > 0 && (
-              <button
-                type="button"
-                onClick={() => exportProductsToExcel(products)}
-                className="shrink-0 px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95"
-                title={isBn ? 'সমস্ত প্রোডাক্ট ও বারকোড এক্সেল ফাইলে ডাউনলোড করুন' : 'Export all products to Excel file'}
-              >
-                <Download className="w-4 h-4 text-emerald-700" />
-                <span>{isBn ? 'এক্সেল ডাউনলোড' : 'Excel Export'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowLowStockOnly((prev) => !prev)}
+                  className={`shrink-0 px-3 py-2.5 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                    showLowStockOnly
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                  }`}
+                  title={isBn ? 'কম স্টক পণ্য দেখুন' : 'Show Low Stock Only'}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isBn ? 'কম স্টক' : 'Low'}</span>
+                  <span className="font-mono font-black">({lowStockCount})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => exportProductsToExcel(products)}
+                  className="shrink-0 px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95"
+                  title={isBn ? 'সমস্ত প্রোডাক্ট ও বারকোড এক্সেল ফাইলে ডাউনলোড করুন' : 'Export all products to Excel file'}
+                >
+                  <Download className="w-4 h-4 text-emerald-700" />
+                  <span>{isBn ? 'এক্সেল ডাউনলোড' : 'Excel Export'}</span>
+                </button>
+              </>
             )}
           </div>
 
@@ -961,6 +989,10 @@ export const ProductStockModal: React.FC<ProductStockModalProps> = ({
                   ? isBn
                     ? `"${searchQuery}" দিয়ে কোনো প্রোডাক্ট পাওয়া যায়নি`
                     : `No product found matching "${searchQuery}"`
+                  : showLowStockOnly
+                  ? isBn
+                    ? 'কোনো কম স্টক পণ্য নেই'
+                    : 'No low stock products found'
                   : isBn
                   ? 'এখনো কোনো প্রোডাক্ট স্টকে যোগ করা হয়নি'
                   : 'No products added to stock yet'}
@@ -974,7 +1006,7 @@ export const ProductStockModal: React.FC<ProductStockModalProps> = ({
           ) : (
             <div className="divide-y divide-stone-100 border border-stone-200 rounded-2xl overflow-hidden bg-white">
               {filteredProducts.map((prod) => {
-                const isLowStock = (prod.stock || 0) <= 3 && (prod.stock || 0) > 0;
+                const isLowStock = (prod.stock || 0) <= lowStockLimit && (prod.stock || 0) > 0;
                 const isOutOfStock = (prod.stock || 0) <= 0;
                 const isAddingStock = quickAddStockId === prod.id;
 

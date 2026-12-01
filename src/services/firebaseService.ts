@@ -32,7 +32,9 @@ import {
   UserProfile,
   StoreVendorAccount,
   SoftDeletedItem,
-  StaffMember
+  StaffMember,
+  LoyaltyCustomer,
+  ShiftRegisterSession
 } from '../types';
 
 export const MASTER_ADMIN_EMAIL = 'uddinfahad89@gmail.com';
@@ -2625,6 +2627,62 @@ class FirebaseService {
     } catch (e: any) {
       console.error('Firebase toggleBlockStoreUser error:', e);
       return { success: false, error: e?.message || 'Failed to update store status' };
+    }
+  }
+
+  async syncLoyaltyCustomer(customer: LoyaltyCustomer): Promise<void> {
+    try {
+      if (!this.isConfigured() || !customer?.id) return;
+      const storeId = (this.getEffectiveUserId() || 'default_store').toLowerCase();
+      const ref = doc(db, 'stores', storeId, 'loyalty_customers', customer.id);
+      await setDoc(ref, { ...customer, updatedAt: Date.now() }, { merge: true });
+    } catch (e) {
+      console.warn('syncLoyaltyCustomer notice:', e);
+    }
+  }
+
+  async fetchLoyaltyCustomers(): Promise<LoyaltyCustomer[]> {
+    try {
+      if (!this.isConfigured()) return [];
+      const storeId = (this.getEffectiveUserId() || 'default_store').toLowerCase();
+      const snap = await getDocs(collection(db, 'stores', storeId, 'loyalty_customers'));
+      const list: LoyaltyCustomer[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as LoyaltyCustomer;
+        if (data && data.phone) list.push(data);
+      });
+      return list.sort((a, b) => (b.lastVisitAt || 0) - (a.lastVisitAt || 0));
+    } catch (e) {
+      console.warn('fetchLoyaltyCustomers notice:', e);
+      return [];
+    }
+  }
+
+  async syncShiftSession(session: ShiftRegisterSession): Promise<void> {
+    try {
+      if (!this.isConfigured() || !session?.id) return;
+      const storeId = (this.getEffectiveUserId() || 'default_store').toLowerCase();
+      const ref = doc(db, 'stores', storeId, 'shift_sessions', session.id);
+      await setDoc(ref, { ...session, updatedAt: Date.now() }, { merge: true });
+    } catch (e) {
+      console.warn('syncShiftSession notice:', e);
+    }
+  }
+
+  async fetchShiftSessions(): Promise<ShiftRegisterSession[]> {
+    try {
+      if (!this.isConfigured()) return [];
+      const storeId = (this.getEffectiveUserId() || 'default_store').toLowerCase();
+      const snap = await getDocs(collection(db, 'stores', storeId, 'shift_sessions'));
+      const list: ShiftRegisterSession[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as ShiftRegisterSession;
+        if (data && data.id) list.push(data);
+      });
+      return list.sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0));
+    } catch (e) {
+      console.warn('fetchShiftSessions notice:', e);
+      return [];
     }
   }
 }

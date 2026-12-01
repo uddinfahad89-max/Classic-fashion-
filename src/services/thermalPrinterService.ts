@@ -850,18 +850,24 @@ export class ThermalPrinterService {
     let billDocPrefix = 'Bill:';
     let payLabel = 'CASH';
 
-    if (isTailoring) {
+    if (bill.isReturn) {
+      billTitle = bill.exchangeItems && bill.exchangeItems.length > 0
+        ? '*** EXCHANGE / RETURN SLIP ***'
+        : '*** RETURN / CREDIT NOTE ***';
+      billDocPrefix = 'Ret:';
+      payLabel = (bill.refundAmount || 0) > 0 ? 'REFUND' : method.toUpperCase();
+    } else if (isTailoring) {
       billTitle = isDiscountBill ? '*** TAILORING DISCOUNT SLIP ***' : '*** TAILORING ORDER SLIP ***';
       billDocPrefix = 'Order:';
       payLabel = method === 'due' ? 'CREDIT' : method === 'estimate' ? 'ESTIMATE' : method.toUpperCase();
     } else if (isGst) {
       billTitle = isDiscountBill ? '*** GST DISCOUNT INVOICE ***' : '*** TAX INVOICE (GST) ***';
       billDocPrefix = 'Inv:';
-      payLabel = method === 'due' ? 'CREDIT' : method === 'estimate' ? 'ESTIMATE' : method === 'upi' ? 'UPI' : 'CASH';
+      payLabel = method === 'due' ? 'CREDIT' : method === 'estimate' ? 'ESTIMATE' : method.toUpperCase();
     } else if (isDiscountBill) {
       billTitle = isEstimate ? '*** DISCOUNT ESTIMATE BILL ***' : '*** DISCOUNT BILL ***';
       billDocPrefix = isEstimate ? 'Est:' : 'Bill:';
-      payLabel = method === 'due' ? 'CREDIT' : method === 'estimate' ? 'ESTIMATE' : method === 'upi' ? 'UPI' : 'CASH';
+      payLabel = method === 'due' ? 'CREDIT' : method === 'estimate' ? 'ESTIMATE' : method.toUpperCase();
     } else if (method === 'estimate' || isEstimate) {
       billTitle = '*** ESTIMATE BILL ***';
       billDocPrefix = 'Est:';
@@ -870,6 +876,10 @@ export class ThermalPrinterService {
       billTitle = '*** UPI BILL ***';
       billDocPrefix = 'Bill:';
       payLabel = 'UPI';
+    } else if (method === 'split') {
+      billTitle = '*** SPLIT PAYMENT BILL ***';
+      billDocPrefix = 'Bill:';
+      payLabel = 'SPLIT';
     } else if (method === 'due') {
       billTitle = '*** CREDIT BILL ***';
       billDocPrefix = 'Bill:';
@@ -892,6 +902,18 @@ export class ThermalPrinterService {
       ? ` (${bill.customerName.trim().slice(0, width === 48 ? 16 : 9)})`
       : '';
     lines.push(padBetween(`${billDocPrefix} #${bill.invoiceNo}${cleanCustName}`, bill.date));
+
+    if (bill.returnOfInvoiceNo) {
+      lines.push(padBetween('REF BILL:', `#${bill.returnOfInvoiceNo}`));
+    }
+    if (bill.returnReason) {
+      lines.push(padBetween('REASON:', bill.returnReason.slice(0, width === 48 ? 36 : 20)));
+    }
+
+    const activeCounter = (bill.counterName || settings.counterNumber || '').replace(/[^\x20-\x7E]/g, '').trim();
+    if (activeCounter) {
+      lines.push(padBetween('COUNTER:', activeCounter.slice(0, width === 48 ? 28 : 18)));
+    }
 
     // Cashier / Operator tagging (Vishal Mega Mart / Supermarket style)
     if (bill.cashierName && bill.cashierName.trim()) {
@@ -1071,13 +1093,33 @@ export class ThermalPrinterService {
 
     // (Slash 4 removed): No double divider above Grand Total
 
+    // Loyalty discount line if redeemed
+    if (bill.loyaltyDiscount && bill.loyaltyDiscount > 0) {
+      lines.push(
+        padBetween(
+          `LOYALTY REDEEM (${bill.loyaltyPointsRedeemed || 0} pts):`,
+          `-${sym}${bill.loyaltyDiscount.toFixed(2)}`
+        )
+      );
+    }
+
     // Grand Total & Payment Method: Side-by-Side on 1 single line!
     lines.push(
       padBetween(
-        `GRAND TOTAL: ${sym}${bill.grandTotal.toFixed(2)}`,
+        bill.isReturn && (bill.refundAmount || 0) > 0
+          ? `NET REFUND: ${sym}${(bill.refundAmount || 0).toFixed(2)}`
+          : `GRAND TOTAL: ${sym}${bill.grandTotal.toFixed(2)}`,
         `PAY: ${payLabel}`
       )
     );
+
+    if (bill.paymentSplits && bill.paymentSplits.length > 0) {
+      bill.paymentSplits.forEach((sp) => {
+        if (sp.amount > 0) {
+          lines.push(padBetween(`  - ${sp.method.toUpperCase()}:`, `${sym}${sp.amount.toFixed(2)}`));
+        }
+      });
+    }
 
     if (isDiscountBill) {
       lines.push(padCenter(`*** YOU SAVED: ${sym}${bill.discount.toFixed(2)} ***`));
@@ -1116,6 +1158,16 @@ export class ThermalPrinterService {
         padBetween(
           isEstimate ? 'TOTAL + PREV BAL:' : 'NET TOTAL DUE:',
           `${sym}${netDueMain.toFixed(2)}`
+        )
+      );
+    }
+
+    if ((bill.loyaltyPointsEarned || 0) > 0 || (bill.loyaltyPointsRedeemed || 0) > 0) {
+      lines.push(divider);
+      lines.push(
+        padBetween(
+          'LOYALTY POINTS:',
+          `+${bill.loyaltyPointsEarned || 0}${bill.loyaltyPointsRedeemed ? ` / -${bill.loyaltyPointsRedeemed}` : ''}`
         )
       );
     }
@@ -1257,12 +1309,20 @@ export class ThermalPrinterService {
         ? bill.balance
         : Math.max(0, bill.grandTotal - (bill.paidAmount || 0));
 
+    const splitUpiAmount =
+      bill.paymentSplits?.find((s) => s.method === 'upi' && s.amount > 0)?.amount || 0;
+
     if (
       settings.upiId &&
       settings.upiId.trim() &&
-      ((isDueEsc && dueAmtEsc > 0) || bill.paymentMethod === 'upi')
+      ((isDueEsc && dueAmtEsc > 0) || bill.paymentMethod === 'upi' || splitUpiAmount > 0)
     ) {
-      const upiPayAmt = isDueEsc && dueAmtEsc > 0 ? dueAmtEsc : bill.grandTotal;
+      const upiPayAmt =
+        splitUpiAmount > 0
+          ? splitUpiAmount
+          : isDueEsc && dueAmtEsc > 0
+          ? dueAmtEsc
+          : bill.grandTotal;
       const cleanStore =
         (settings.storeName || 'Store').replace(/[^A-Za-z0-9 ]/g, '').trim() || 'Store';
       const upiUri = `upi://pay?pa=${settings.upiId.trim()}&pn=${encodeURIComponent(
@@ -2174,7 +2234,7 @@ export class ThermalPrinterService {
     }, 60);
   }
 
-  // Print Cashier Shift Handover Slip (Vishal Mega Mart / Supermarket X-Report)
+  // Print Cashier Shift Handover Slip (Vishal Mega Mart / Supermarket X-Report & Z-Report)
   async printShiftHandoverSlip(
     summary: {
       cashierName: string;
@@ -2185,7 +2245,14 @@ export class ThermalPrinterService {
       totalBills: number;
       cashTotal: number;
       upiTotal: number;
+      cardTotal?: number;
       dueTotal: number;
+      returnsTotal?: number;
+      openingCash?: number;
+      expectedCashInDrawer?: number;
+      actualCashCounted?: number;
+      variance?: number;
+      reportType?: 'X-REPORT (MID SHIFT)' | 'Z-REPORT (SHIFT CLOSE)';
       grandTotal: number;
     },
     settings: ThermalPrinterSettings
@@ -2209,19 +2276,42 @@ export class ThermalPrinterService {
 
     const lines: string[] = [
       doubleDiv,
-      padCenter('*** CASHIER SHIFT REPORT ***'),
+      padCenter(summary.reportType ? `*** ${summary.reportType} ***` : '*** CASHIER SHIFT REPORT ***'),
       padCenter(storeName),
       doubleDiv,
-      padBetween('COUNTER:', summary.counterName || 'COUNTER 01'),
+      padBetween('COUNTER:', summary.counterName || settings.counterNumber || 'COUNTER 01'),
       padBetween('OPERATOR:', `${summary.cashierName} (${summary.operatorCode})`.slice(0, width - 10)),
       padBetween('DATE & TIME:', `${summary.date} ${summary.time}`),
       divider,
       padBetween('TOTAL INVOICES:', String(summary.totalBills)),
+      ...(summary.openingCash !== undefined
+        ? [padBetween('OPENING FLOAT:', `${sym}${summary.openingCash.toFixed(2)}`)]
+        : []),
       padBetween('CASH COLLECTION:', `${sym}${summary.cashTotal.toFixed(2)}`),
       padBetween('UPI / DIGITAL:', `${sym}${summary.upiTotal.toFixed(2)}`),
+      ...(summary.cardTotal && summary.cardTotal > 0
+        ? [padBetween('CARD SALES:', `${sym}${summary.cardTotal.toFixed(2)}`)]
+        : []),
       padBetween('DUE / CREDIT:', `${sym}${summary.dueTotal.toFixed(2)}`),
+      ...(summary.returnsTotal && summary.returnsTotal > 0
+        ? [padBetween('RETURNS / REFUNDS:', `-${sym}${summary.returnsTotal.toFixed(2)}`)]
+        : []),
       doubleDiv,
-      padBetween('TOTAL HANDOVER:', `${sym}${summary.grandTotal.toFixed(2)}`),
+      padBetween('GROSS SALES:', `${sym}${summary.grandTotal.toFixed(2)}`),
+      ...(summary.expectedCashInDrawer !== undefined
+        ? [padBetween('EXPECTED DRAWER:', `${sym}${summary.expectedCashInDrawer.toFixed(2)}`)]
+        : []),
+      ...(summary.actualCashCounted !== undefined
+        ? [padBetween('COUNTED CASH:', `${sym}${summary.actualCashCounted.toFixed(2)}`)]
+        : []),
+      ...(summary.variance !== undefined
+        ? [
+            padBetween(
+              'OVER / SHORT:',
+              `${summary.variance >= 0 ? '+' : '-'}${sym}${Math.abs(summary.variance).toFixed(2)}`
+            ),
+          ]
+        : []),
       doubleDiv,
       '\n',
       padBetween('CASHIER SIGN:', 'MANAGER SIGN:'),

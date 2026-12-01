@@ -351,12 +351,16 @@ export const TaxInvoiceSheet: React.FC<TaxInvoiceSheetProps> = ({
         <h2 className="text-2xl sm:text-3xl print:text-3xl font-black text-[#5046E5] print:text-black tracking-wide uppercase">
           {isTotalOnly
             ? (isBn ? 'টাকার হিসাব স্লিপ / TOTAL AMOUNT SLIP' : 'TOTAL AMOUNT SLIP')
+            : bill.isReturn
+            ? (isBn ? '↩️ রিটার্ন / এক্সচেঞ্জ স্লিপ' : '↩️ RETURN / EXCHANGE NOTE')
             : bill.isTailoring
             ? '✂️ Tailoring Invoice'
             : isBillEstimate
             ? (isBn ? 'এস্টিমেট বিল / ESTIMATE BILL' : 'ESTIMATE BILL')
             : bill.isGstBill
             ? (isBn ? '🏛️ ট্যাক্স ইনভয়েস (জিএসটি) / TAX INVOICE' : '🏛️ TAX INVOICE (GST BILL)')
+            : bill.paymentMethod === 'split'
+            ? (isBn ? 'স্প্লিট পেমেন্ট বিল / SPLIT BILL' : 'SPLIT PAYMENT BILL')
             : bill.paymentMethod === 'cash'
             ? (isBn ? 'ক্যাশ মেমো / CASH MEMO' : 'CASH MEMO')
             : bill.paymentMethod === 'upi'
@@ -367,6 +371,14 @@ export const TaxInvoiceSheet: React.FC<TaxInvoiceSheetProps> = ({
             ? (isBn ? 'কার্ড বিল / CARD BILL' : 'CARD BILL')
             : (isBn ? 'ক্যাশ মেমো / CASH MEMO' : 'CASH MEMO')}
         </h2>
+        {bill.returnOfInvoiceNo && (
+          <div className="mt-1">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-rose-100 text-rose-800 border border-rose-300">
+              {isBn ? `মূল বিল #${bill.returnOfInvoiceNo} এর বিপরীতে` : `Ref Original Bill #${bill.returnOfInvoiceNo}`}
+              {bill.returnReason ? ` • ${bill.returnReason}` : ''}
+            </span>
+          </div>
+        )}
         {isItemStrikeDiscount && (
           <div className="mt-1">
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-300">
@@ -413,15 +425,31 @@ export const TaxInvoiceSheet: React.FC<TaxInvoiceSheetProps> = ({
             <span className="font-extrabold text-stone-900">#{bill.invoiceNo}</span>
           </div>
           <div>Date: {formattedDate}</div>
+          {(bill.counterName || settings.counterNumber) && (
+            <div className="text-xs sm:text-sm font-semibold text-stone-700">
+              {isBn ? 'কাউন্টার:' : 'Counter:'}{' '}
+              <span className="font-bold text-stone-900">{bill.counterName || settings.counterNumber}</span>
+            </div>
+          )}
           {bill.cashierName && (
             <div className="text-xs sm:text-sm font-semibold text-stone-700">
               {isBn ? 'ক্যাশিয়ার:' : 'Cashier:'} <span className="font-bold text-stone-900">{bill.cashierName}{bill.cashierId ? ` (${bill.cashierId})` : ''}</span>
             </div>
           )}
           <div className="pt-0.5">
-            {isBillEstimate ? (
+            {bill.isReturn ? (
+              <span className="inline-block px-3 py-1 rounded text-sm sm:text-base font-black bg-rose-100 text-rose-800 border border-rose-300">
+                {bill.refundAmount && bill.refundAmount > 0
+                  ? (isBn ? `↩️ রিফান্ড: ${currencyPrefix}${bill.refundAmount.toFixed(1)}` : `↩️ REFUND: ${currencyPrefix}${bill.refundAmount.toFixed(1)}`)
+                  : (isBn ? '🔄 এক্সচেঞ্জ সম্পন্ন' : '🔄 EXCHANGE')}
+              </span>
+            ) : isBillEstimate ? (
               <span className="inline-block px-3 py-1 rounded text-sm sm:text-base font-black bg-blue-100 text-blue-800 border border-blue-300">
                 {isBn ? '📋 ESTIMATE BILL (এস্টিমেট)' : '📋 ESTIMATE BILL'}
+              </span>
+            ) : bill.paymentMethod === 'split' ? (
+              <span className="inline-block px-3 py-1 rounded text-sm sm:text-base font-black bg-indigo-100 text-indigo-800 border border-indigo-300">
+                {isBn ? '🔀 SPLIT PAYMENT (মিশ্র পেমেন্ট)' : '🔀 SPLIT PAYMENT'}
               </span>
             ) : bill.paymentMethod === 'cash' ? (
               <span className="inline-block px-3 py-1 rounded text-sm sm:text-base font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
@@ -725,11 +753,22 @@ export const TaxInvoiceSheet: React.FC<TaxInvoiceSheetProps> = ({
             </div>
           )}
 
+          {bill.loyaltyDiscount && bill.loyaltyDiscount > 0 && (
+            <div className="flex justify-between items-center py-0.5 text-amber-800">
+              <span className="font-semibold">
+                {isBn ? `লয়ালটি রিডিম (${bill.loyaltyPointsRedeemed || 0} পয়েন্ট)` : `Loyalty Redeemed (${bill.loyaltyPointsRedeemed || 0} pts)`}
+              </span>
+              <span className="font-mono font-bold">
+                -{currencyPrefix}{bill.loyaltyDiscount.toFixed(1)}
+              </span>
+            </div>
+          )}
+
           {/* Purple Total Highlight Bar */}
           <div className="bill-total-bar bg-[#8C8EE8] text-white print:bg-[#8C8EE8] print:text-white font-black py-2.5 sm:py-3 px-3 sm:px-4 flex justify-between items-center my-1 sm:my-1.5 text-base sm:text-2xl print:text-2xl rounded-lg">
-            <span>Total</span>
+            <span>{bill.isReturn && (bill.refundAmount || 0) > 0 ? (isBn ? 'রিফান্ড টাকা' : 'Net Refund') : 'Total'}</span>
             <span>
-              {currencyPrefix}{displayedGrandTotal.toFixed(1)}
+              {currencyPrefix}{(bill.isReturn && (bill.refundAmount || 0) > 0 ? bill.refundAmount || 0 : displayedGrandTotal).toFixed(1)}
             </span>
           </div>
 
@@ -739,6 +778,8 @@ export const TaxInvoiceSheet: React.FC<TaxInvoiceSheetProps> = ({
               className={`flex justify-between items-center py-1.5 sm:py-2 px-2.5 sm:px-3 rounded-lg border font-bold ${
                 isBillEstimate
                   ? 'bg-blue-50 border-blue-200 text-blue-900'
+                  : bill.paymentMethod === 'split'
+                  ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
                   : bill.paymentMethod === 'cash'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                   : bill.paymentMethod === 'upi'
@@ -752,6 +793,8 @@ export const TaxInvoiceSheet: React.FC<TaxInvoiceSheetProps> = ({
               <span className="font-black uppercase tracking-wider text-xs sm:text-base">
                 {isBillEstimate
                   ? (isBn ? 'এস্টিমেট (ESTIMATE)' : 'ESTIMATE')
+                  : bill.paymentMethod === 'split'
+                  ? (isBn ? 'স্প্লিট (SPLIT)' : 'SPLIT')
                   : bill.paymentMethod === 'cash'
                   ? (isBn ? 'ক্যাশ (CASH)' : 'CASH')
                   : bill.paymentMethod === 'upi'
@@ -763,6 +806,27 @@ export const TaxInvoiceSheet: React.FC<TaxInvoiceSheetProps> = ({
                   : (bill.paymentMethod || 'CASH').toUpperCase()}
               </span>
             </div>
+
+            {bill.paymentSplits && bill.paymentSplits.length > 0 && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-stone-50 border border-stone-200 space-y-0.5 text-xs sm:text-sm">
+                {bill.paymentSplits.map((sp, sIdx) => (
+                  <div key={sIdx} className="flex justify-between font-semibold text-stone-700">
+                    <span className="uppercase">{sp.method}</span>
+                    <span className="font-mono font-bold text-stone-900">{currencyPrefix}{sp.amount.toFixed(1)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {((bill.loyaltyPointsEarned || 0) > 0 || (bill.loyaltyPointsRedeemed || 0) > 0) && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-between text-xs font-bold text-amber-900">
+                <span>{isBn ? '⭐ লয়ালটি পয়েন্ট:' : '⭐ Loyalty Points:'}</span>
+                <span className="font-mono">
+                  +{bill.loyaltyPointsEarned || 0} {isBn ? 'অর্জিত' : 'Earned'}
+                  {bill.loyaltyPointsRedeemed ? ` • -${bill.loyaltyPointsRedeemed} ${isBn ? 'ব্যবহৃত' : 'Used'}` : ''}
+                </span>
+              </div>
+            )}
 
             {paidAmount > 0 && (
               <div className="flex justify-between items-center py-0.5">

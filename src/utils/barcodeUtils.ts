@@ -178,6 +178,130 @@ export const exportStockValuationToExcel = (
   XLSX.writeFile(wb, filename);
 };
 
+export interface MonthlyReportDailyExportRow {
+  dateLabel: string;
+  billsCount: number;
+  billedSales: number;
+  paidBilledSales: number;
+  dueSales: number;
+  manualIncome: number;
+  totalCashIn: number;
+  totalCashOut: number;
+  netCash: number;
+}
+
+export interface MonthlyReportTransactionExportRow {
+  dateTime: string;
+  category: string;
+  title: string;
+  mode: string;
+  amount: number;
+}
+
+export interface MonthlyReportExportPayload {
+  storeName: string;
+  monthLabel: string;
+  monthCode: string; // YYYY-MM
+  summary: {
+    salesCount: number;
+    totalBilledSales: number;
+    paidBilledSales: number;
+    dueSales: number;
+    cashSales: number;
+    upiSales: number;
+    cardSales: number;
+    estimateCount: number;
+    estimateTotal: number;
+    manualIncome: number;
+    totalCashIn: number;
+    totalCashOut: number;
+    netCash: number;
+    purchaseTripsTotal: number;
+  };
+  dailyRows: MonthlyReportDailyExportRow[];
+  transactions: MonthlyReportTransactionExportRow[];
+}
+
+export const exportMonthlyReportToExcel = (payload: MonthlyReportExportPayload): void => {
+  const { storeName, monthLabel, monthCode, summary, dailyRows, transactions } = payload;
+
+  const summaryRows = [
+    { Metric: 'Store Name', Value: storeName || 'My Store' },
+    { Metric: 'Report Month', Value: monthLabel },
+    { Metric: 'Total Sale Bills (Non-Estimate)', Value: summary.salesCount },
+    { Metric: 'Total Billed Sales', Value: Math.round(summary.totalBilledSales * 100) / 100 },
+    { Metric: 'Paid Billed Sales', Value: Math.round(summary.paidBilledSales * 100) / 100 },
+    { Metric: 'Due / Credit Sales', Value: Math.round(summary.dueSales * 100) / 100 },
+    { Metric: '  - Cash Sales', Value: Math.round(summary.cashSales * 100) / 100 },
+    { Metric: '  - UPI Sales', Value: Math.round(summary.upiSales * 100) / 100 },
+    { Metric: '  - Card Sales', Value: Math.round(summary.cardSales * 100) / 100 },
+    { Metric: 'Estimates Count', Value: summary.estimateCount },
+    { Metric: 'Estimates Total', Value: Math.round(summary.estimateTotal * 100) / 100 },
+    { Metric: 'Manual Cash In (Daybook)', Value: Math.round(summary.manualIncome * 100) / 100 },
+    { Metric: 'TOTAL CASH IN (Paid Bills + Manual In)', Value: Math.round(summary.totalCashIn * 100) / 100 },
+    { Metric: 'TOTAL CASH OUT (Expenses)', Value: Math.round(summary.totalCashOut * 100) / 100 },
+    { Metric: 'NET CASH BALANCE', Value: Math.round(summary.netCash * 100) / 100 },
+    { Metric: 'Wholesale Purchase Trips Total', Value: Math.round(summary.purchaseTripsTotal * 100) / 100 },
+  ];
+
+  const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+  wsSummary['!cols'] = [{ wch: 40 }, { wch: 24 }];
+
+  const dailySheetRows = dailyRows.map((r) => ({
+    Date: r.dateLabel,
+    Bills: r.billsCount,
+    'Billed Sales': Math.round(r.billedSales * 100) / 100,
+    'Paid Sales': Math.round(r.paidBilledSales * 100) / 100,
+    'Due Sales': Math.round(r.dueSales * 100) / 100,
+    'Manual Cash In': Math.round(r.manualIncome * 100) / 100,
+    'Total Cash In': Math.round(r.totalCashIn * 100) / 100,
+    'Expenses (Out)': Math.round(r.totalCashOut * 100) / 100,
+    'Net Cash': Math.round(r.netCash * 100) / 100,
+  }));
+
+  dailySheetRows.push({
+    Date: 'MONTH TOTAL',
+    Bills: summary.salesCount,
+    'Billed Sales': Math.round(summary.totalBilledSales * 100) / 100,
+    'Paid Sales': Math.round(summary.paidBilledSales * 100) / 100,
+    'Due Sales': Math.round(summary.dueSales * 100) / 100,
+    'Manual Cash In': Math.round(summary.manualIncome * 100) / 100,
+    'Total Cash In': Math.round(summary.totalCashIn * 100) / 100,
+    'Expenses (Out)': Math.round(summary.totalCashOut * 100) / 100,
+    'Net Cash': Math.round(summary.netCash * 100) / 100,
+  });
+
+  const wsDaily = XLSX.utils.json_to_sheet(dailySheetRows);
+  wsDaily['!cols'] = [
+    { wch: 16 },
+    { wch: 8 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 15 },
+    { wch: 14 },
+  ];
+
+  const txRows = transactions.map((t, i) => ({
+    '#': i + 1,
+    'Date & Time': t.dateTime,
+    Type: t.category,
+    Details: t.title,
+    Mode: t.mode,
+    Amount: Math.round(t.amount * 100) / 100,
+  }));
+  const wsTx = XLSX.utils.json_to_sheet(txRows.length > 0 ? txRows : [{ Info: 'No transactions in this month' }]);
+  wsTx['!cols'] = [{ wch: 6 }, { wch: 20 }, { wch: 14 }, { wch: 32 }, { wch: 12 }, { wch: 14 }];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+  XLSX.utils.book_append_sheet(wb, wsDaily, 'Daily Breakdown');
+  XLSX.utils.book_append_sheet(wb, wsTx, 'Transactions');
+  XLSX.writeFile(wb, `Monthly_Report_${monthCode}.xlsx`);
+};
+
 // Convert Bengali Numerals (০, ১, ২, ৩, ৪, ৫, ৬, ৭, ৮, ৯) to ASCII Digits (0-9)
 export const bengaliToEnglishDigits = (str: string): string => {
   if (!str) return '';

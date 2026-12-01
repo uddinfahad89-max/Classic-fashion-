@@ -1119,7 +1119,7 @@ app.post('/api/remote-scan/push', (req, res) => {
     const barcode = String(req.body?.barcode || '').trim();
     const scanId = String(req.body?.scanId || `scan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     const qty = Number(req.body?.qty) > 0 ? Number(req.body.qty) : 1;
-    const scannedAt = Number(req.body?.scannedAt) || Date.now();
+    const scannedAt = Date.now();
 
     if (!roomCode || roomCode.length < 4 || !barcode) {
       return res.status(400).json({ success: false, error: 'Valid roomCode and barcode required' });
@@ -1323,7 +1323,7 @@ async function startServer() {
           const barcode = String(msg.barcode || '').trim();
           const scanId = String(msg.scanId || `scan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
           const qty = Number(msg.qty) > 0 ? Number(msg.qty) : 1;
-          const scannedAt = Number(msg.scannedAt) || Date.now();
+          const scannedAt = Date.now();
           if (!roomCode || !barcode) return;
 
           const room = getOrCreateScannerRoom(roomCode);

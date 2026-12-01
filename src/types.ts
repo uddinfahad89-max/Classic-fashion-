@@ -2,7 +2,12 @@ export type PaperWidth = '58mm' | '80mm' | '50mm_label';
 
 export type ThermalProtocol = 'escpos' | 'tspl';
 
-export type PaymentMethod = 'estimate' | 'cash' | 'upi' | 'card' | 'due';
+export type PaymentMethod = 'estimate' | 'cash' | 'upi' | 'card' | 'split' | 'due';
+
+export interface PaymentSplitItem {
+  method: 'cash' | 'upi' | 'card' | 'due';
+  amount: number;
+}
 
 export type PaymentStatus = 'PAID' | 'DUE' | 'PARTIAL' | 'ESTIMATE';
 
@@ -116,6 +121,10 @@ export interface BillItem {
   productId?: string;
   tailoringNote?: string;
   noDiscount?: boolean;
+  originalPrice?: number;
+  itemDiscountType?: 'fixed' | 'percent';
+  itemDiscountValue?: number;
+  itemDiscountAmount?: number;
 }
 
 export interface ProductStockItem {
@@ -182,6 +191,20 @@ export interface BillInvoice {
   measurements?: TailoringMeasurements;
   cashierName?: string;
   cashierId?: string;
+  counterName?: string;
+  // Split / Multi-mode payment breakdown
+  paymentSplits?: PaymentSplitItem[];
+  // Loyalty / Membership points
+  loyaltyPointsEarned?: number;
+  loyaltyPointsRedeemed?: number;
+  loyaltyDiscount?: number;
+  // Return / Exchange & Credit Note
+  isReturn?: boolean;
+  returnOfInvoiceId?: string;
+  returnOfInvoiceNo?: string;
+  returnReason?: string;
+  exchangeItems?: BillItem[];
+  refundAmount?: number;
   // Multi-Vendor & Soft Delete
   storeId?: string;
   userId?: string;
@@ -191,6 +214,62 @@ export interface BillInvoice {
   // Discount Printing Preferences (Allows user to print discount bill vs clean regular bill per customer)
   discountPrintMode?: DiscountPrintMode;
   showDiscountOnPrint?: boolean;
+}
+
+export interface HeldBill {
+  id: string;
+  holdCode: string; // e.g. 'H-01'
+  note?: string;
+  counterName?: string;
+  customerName?: string;
+  customerPhone?: string;
+  items: BillItem[];
+  discountType?: 'fixed' | 'percent';
+  discountValue?: string;
+  isGstBill?: boolean;
+  customerGst?: string;
+  gstRate?: number;
+  taxType?: 'intra' | 'inter';
+  isGstInclusive?: boolean;
+  isTailoring?: boolean;
+  subtotal: number;
+  createdAt: number;
+  cashierName?: string;
+}
+
+export interface ShiftRegisterSession {
+  id: string;
+  counterName: string;
+  cashierName: string;
+  operatorCode: string;
+  openedAt: number;
+  openingCash: number;
+  closedAt?: number;
+  status: 'open' | 'closed';
+  totalBills?: number;
+  cashSales?: number;
+  upiSales?: number;
+  cardSales?: number;
+  dueSales?: number;
+  returnsTotal?: number;
+  expectedCashInDrawer?: number;
+  actualCashCounted?: number;
+  variance?: number;
+  notes?: string;
+}
+
+export type LoyaltyTier = 'Silver' | 'Gold' | 'Platinum';
+
+export interface LoyaltyCustomer {
+  id: string;
+  name: string;
+  phone: string;
+  points: number;
+  totalSpent: number;
+  visitsCount: number;
+  tier: LoyaltyTier;
+  lastVisitAt: number;
+  createdAt: number;
 }
 
 export type DiscountPrintMode = 'standard_discount' | 'item_discount';
@@ -354,6 +433,12 @@ export interface ThermalPrinterSettings {
   defaultGstRate?: number;
   defaultTaxType?: 'intra' | 'inter';
   defaultIsGstInclusive?: boolean;
+  // Mall POS Counter, Stock Alert & Loyalty Settings
+  counterNumber?: string;
+  lowStockThreshold?: number;
+  enableLoyaltyPoints?: boolean;
+  loyaltyEarnPerAmount?: number; // e.g., 1 point per Rs 100 spent
+  loyaltyPointValue?: number; // e.g., Rs 1 per point on redemption
 }
 
 export interface NetworkStatusInfo {

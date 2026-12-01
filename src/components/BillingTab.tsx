@@ -36,12 +36,22 @@ import {
   Building2,
   Smartphone,
   Bluetooth,
+  PauseCircle,
+  PlayCircle,
+  LayoutGrid,
+  ArrowLeftRight,
+  Award,
+  LockOpen,
+  Lock,
+  AlertTriangle,
+  Layers,
 } from 'lucide-react';
 import { sendWhatsAppBillForInvoice } from '../utils/whatsappHelper';
 import {
   BillItem,
   BillInvoice,
   PaymentMethod,
+  PaymentSplitItem,
   ThermalPrinterSettings,
   BluetoothDeviceInfo,
   Language,
@@ -49,13 +59,16 @@ import {
   TailoringMeasurements,
   TailoringOrderStatus,
   UserProfile,
+  HeldBill,
+  ShiftRegisterSession,
 } from '../types';
-import { bengaliToEnglishDigits } from '../utils/barcodeUtils';
+import { bengaliToEnglishDigits, makeValidEan13 } from '../utils/barcodeUtils';
 import {
   storageService,
   BarcodeScanDuplicateMode,
   BarcodeScanPreferences,
 } from '../services/storageService';
+import { firebaseService } from '../services/firebaseService';
 import { thermalPrinterService } from '../services/thermalPrinterService';
 import { translations } from '../utils/i18n';
 import { useBackHandler } from '../utils/useBackHandler';
@@ -108,6 +121,10 @@ interface BillingTabProps {
     stock?: number;
     barcode?: string;
   }) => void;
+  onOpenShiftRegister?: () => void;
+  onOpenReturnExchange?: (bill?: BillInvoice) => void;
+  onOpenLoyaltyDirectory?: () => void;
+  activeShift?: ShiftRegisterSession | null;
 }
 
 const BILLING_CART_DRAFT_KEY = 'simple_pos_billing_cart_draft_v1';
@@ -167,6 +184,10 @@ export const BillingTab: React.FC<BillingTabProps> = ({
   onUpdateCashierName,
   onOpenStaffLogin,
   onQuickSaveProduct,
+  onOpenShiftRegister,
+  onOpenReturnExchange,
+  onOpenLoyaltyDirectory,
+  activeShift,
 }) => {
   const t = translations[language];
   const isBn = language === 'bn';
@@ -176,51 +197,6 @@ export const BillingTab: React.FC<BillingTabProps> = ({
   const activeProfile = userProfile || storageService.getUserProfile();
   const activeCashierName = storageService.getActiveCashierName(activeProfile, settings);
   const activeOperatorCode = activeProfile.operatorCode || 'OP-01';
-
-  // Handle printing cashier shift handover slip (Vishal Mega Mart style X-Report)
-  const handlePrintShiftReport = async () => {
-    const now = new Date();
-    const day = String(now.getDate()).padStart(2, '0');
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const year = now.getFullYear();
-    const dateFormatted = `${day}-${month}-${year}`;
-    const timeFormatted = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
-
-    // Calculate this cashier's sales
-    const allBills = storageService.getBills();
-    const cashierBills = allBills.filter(
-      (b) => b.date === dateFormatted && (!b.cashierId || b.cashierId === activeOperatorCode || b.cashierName === activeCashierName)
-    );
-
-    let cashTotal = 0;
-    let upiTotal = 0;
-    let dueTotal = 0;
-    let grandTotal = 0;
-
-    for (const b of cashierBills) {
-      grandTotal += b.grandTotal;
-      if (b.paymentMethod === 'cash') cashTotal += b.grandTotal;
-      else if (b.paymentMethod === 'upi') upiTotal += b.grandTotal;
-      else if (b.paymentMethod === 'due') dueTotal += (b.balance !== undefined ? b.balance : b.grandTotal);
-      else cashTotal += b.grandTotal;
-    }
-
-    await thermalPrinterService.printShiftHandoverSlip(
-      {
-        cashierName: activeCashierName,
-        operatorCode: activeOperatorCode,
-        counterName: `COUNTER ${activeOperatorCode.replace(/[^0-9]/g, '') || '01'}`,
-        date: dateFormatted,
-        time: timeFormatted,
-        totalBills: cashierBills.length,
-        cashTotal,
-        upiTotal,
-        dueTotal,
-        grandTotal,
-      },
-      settings
-    );
-  };
 
   const initialDraft = useMemo(() => loadSavedBillingDraft(), []);
 
@@ -285,6 +261,33 @@ export const BillingTab: React.FC<BillingTabProps> = ({
   const [editItemQty, setEditItemQty] = useState('');
   const [editItemUnit, setEditItemUnit] = useState('');
   const [editFocusField, setEditFocusField] = useState<'name' | 'qty' | 'unit' | 'price'>('name');
+  const [editItemDiscountType, setEditItemDiscountType] = useState<'fixed' | 'percent'>('fixed');
+  const [editItemDiscountValue, setEditItemDiscountValue] = useState('');
+
+  // Mall POS Features: Hold/Park Bills Queue, Quick Touch Catalog, Split Payment, Loyalty Redemption
+  const [heldBills, setHeldBills] = useState<HeldBill[]>(() => storageService.getHeldBills());
+  const [showHeldBillsModal, setShowHeldBillsModal] = useState(false);
+  const [holdNoteInput, setHoldNoteInput] = useState('');
+  const [showQuickCatalog, setShowQuickCatalog] = useState(false);
+  const [catalogCategoryFilter, setCatalogCategoryFilter] = useState<string>('all');
+  const [redeemLoyaltyPoints, setRedeemLoyaltyPoints] = useState(false);
+  const [splitCash, setSplitCash] = useState('');
+  const [splitUpi, setSplitUpi] = useState('');
+  const [splitCard, setSplitCard] = useState('');
+  const [splitDue, setSplitDue] = useState('');
+
+  // Sync customer selection immediately when picked from Loyalty Directory modal even while mounted
+  useEffect(() => {
+    const handleSelectLoyaltyCustomer = (e: Event) => {
+      const detail = (e as CustomEvent<{ name?: string; phone?: string }>).detail;
+      if (!detail) return;
+      if (detail.name) setCustomerName(detail.name);
+      if (detail.phone) setCustomerPhone(detail.phone);
+      setRedeemLoyaltyPoints(false);
+    };
+    window.addEventListener('pos:select-customer', handleSelectLoyaltyCustomer);
+    return () => window.removeEventListener('pos:select-customer', handleSelectLoyaltyCustomer);
+  }, []);
 
   // Customer Contact Picker from Phone Contacts / Saved Accounts & Due Khata
   const [showSavedCustomerModal, setShowSavedCustomerModal] = useState(false);
@@ -442,6 +445,20 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     showPreviousBalanceSetting && previousBalanceInfo.type === 'receivable'
       ? previousBalanceInfo.amount
       : 0;
+
+  // Live Customer Loyalty Lookup
+  const matchedLoyaltyCustomer = useMemo(() => {
+    if (settings.enableLoyaltyPoints === false) return null;
+    const digits = customerPhone.replace(/\D/g, '');
+    if (digits.length < 6) return null;
+    return storageService.getLoyaltyByPhone(customerPhone);
+  }, [customerPhone, settings.enableLoyaltyPoints, totalInvoicesCount, billItems.length]);
+
+  useEffect(() => {
+    if (!matchedLoyaltyCustomer || matchedLoyaltyCustomer.points <= 0) {
+      setRedeemLoyaltyPoints(false);
+    }
+  }, [matchedLoyaltyCustomer?.id, matchedLoyaltyCustomer?.points]);
 
   const [isTailoring, setIsTailoring] = useState(() => Boolean(initialDraft?.isTailoring));
   const [deliveryDate, setDeliveryDate] = useState(() => initialDraft?.deliveryDate || '');
@@ -635,6 +652,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
   } | null>(null);
   const lastScanBarcodeTimeRef = useRef<Map<string, number>>(new Map());
   const lastGlobalScanTimeRef = useRef<number>(0);
+  const lastGlobalScanCodeRef = useRef<string>('');
   const inFlightScannedCodesRef = useRef<Map<string, BillItem>>(new Map());
 
   // Mobile-to-Tablet Real-Time Remote Scanner Receiver State
@@ -666,6 +684,24 @@ export const BillingTab: React.FC<BillingTabProps> = ({
   const tabletRemoteConnRef = useRef<RemoteScannerConnection | null>(null);
   const billItemsRef = useRef<BillItem[]>(billItems);
   billItemsRef.current = billItems;
+
+  // Keep inFlightScannedCodesRef reconciled whenever items are removed or bill is cleared
+  useEffect(() => {
+    if (billItems.length === 0) {
+      inFlightScannedCodesRef.current.clear();
+      return;
+    }
+    const activeCodes = new Set<string>();
+    for (const it of billItems) {
+      const bc = (it.barcode || '').trim().toLowerCase();
+      if (bc) activeCodes.add(bc);
+    }
+    for (const key of Array.from(inFlightScannedCodesRef.current.keys())) {
+      if (!activeCodes.has(key)) {
+        inFlightScannedCodesRef.current.delete(key);
+      }
+    }
+  }, [billItems]);
 
   useBackHandler(
     'billingDuplicateConfirmModal',
@@ -738,6 +774,60 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     return Array.from(map.values());
   }, [products]);
 
+  const catalogCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of allSavedProducts) {
+      if (p.category && p.category.trim()) set.add(p.category.trim());
+    }
+    return ['all', ...Array.from(set).sort()];
+  }, [allSavedProducts]);
+
+  const quickCatalogProducts = useMemo(() => {
+    const list =
+      catalogCategoryFilter === 'all'
+        ? allSavedProducts
+        : allSavedProducts.filter((p) => (p.category || '').trim() === catalogCategoryFilter);
+    return list.slice(0, 40);
+  }, [allSavedProducts, catalogCategoryFilter]);
+
+  const handleQuickAddFromCatalog = (prod: ProductStockItem) => {
+    playBarcodeBeep();
+    setBillItems((prev) => {
+      const idx = prev.findIndex(
+        (it) =>
+          (it.productId && it.productId === prod.id) ||
+          (it.barcode && prod.barcode && it.barcode === prod.barcode) ||
+          it.name.trim().toLowerCase() === prod.name.trim().toLowerCase()
+      );
+      if (idx >= 0) {
+        const next = [...prev];
+        const existing = next[idx];
+        const newQty = existing.qty + 1;
+        const perUnitDisc = existing.itemDiscountAmount || 0;
+        next[idx] = {
+          ...existing,
+          qty: newQty,
+          total: Math.max(0, Math.round((existing.price * newQty - perUnitDisc) * 100) / 100),
+        };
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          id: 'item-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+          name: isAllCaps ? prod.name.toUpperCase() : prod.name,
+          price: prod.price,
+          qty: 1,
+          unit: prod.unit || 'Pcs',
+          total: prod.price,
+          barcode: prod.barcode,
+          productId: prod.id,
+          noDiscount: prod.noDiscount,
+        },
+      ];
+    });
+  };
+
   // Instant First-Letter or Barcode Matching Products (from manually saved product catalog)
   const matchingProducts = useMemo(() => {
     const q = itemName.trim().toLowerCase();
@@ -765,7 +855,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     return [...exactStartsWith, ...wordStartsWith, ...containsMatch].slice(0, 8);
   }, [allSavedProducts, itemName]);
 
-  // Comprehensive Barcode -> Product & Rate Resolver (Exact, Normalized, Prefix/Substring SKU, Studio Config, Past Bills)
+  // Comprehensive Barcode -> Product & Rate Resolver (Exact, EAN-13 Check-Digit, Embedded QR, Cloud Synced, Studio, Past Bills)
   const resolveProductByBarcodeCode = (rawScannedCode: string): {
     cleanCode: string;
     matchedProd?: ProductStockItem;
@@ -773,25 +863,79 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     const rawTrimmed = bengaliToEnglishDigits(rawScannedCode || '').trim();
     if (!rawTrimmed) return { cleanCode: '' };
 
-    // Extract SKU if QR format "STORE | ITEM | Rs. 850 | SKU: 10001234" was scanned
+    // Extract SKU, name & embedded price from common QR / structured payloads
     let cleanCode = rawTrimmed;
     let qrParsedName = '';
     let qrParsedPrice = 0;
-    if (rawTrimmed.includes('|') && /SKU:/i.test(rawTrimmed)) {
-      const parts = rawTrimmed.split('|').map((s) => s.trim());
-      const skuPart = parts.find((p) => /^SKU:/i.test(p));
+
+    if (rawTrimmed.startsWith('{') && rawTrimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(rawTrimmed);
+        if (parsed && typeof parsed === 'object') {
+          const codeCand = parsed.barcode || parsed.sku || parsed.code || parsed.id;
+          if (codeCand) cleanCode = String(codeCand).trim();
+          if (parsed.name || parsed.itemName || parsed.productName) {
+            qrParsedName = String(parsed.name || parsed.itemName || parsed.productName).trim();
+          }
+          const priceCand = parsed.price ?? parsed.salePrice ?? parsed.mrp ?? parsed.rate ?? parsed.p;
+          if (priceCand !== undefined && !isNaN(Number(priceCand))) {
+            qrParsedPrice = Number(priceCand) || 0;
+          }
+        }
+      } catch {}
+    } else if (rawTrimmed.includes('|')) {
+      const parts = rawTrimmed.split('|').map((s) => s.trim()).filter(Boolean);
+      const skuPart = parts.find((p) => /^(SKU|CODE|BC|BARCODE)\s*[:=]/i.test(p));
       if (skuPart) {
-        cleanCode = skuPart.replace(/^SKU:\s*/i, '').trim() || rawTrimmed;
+        cleanCode = skuPart.replace(/^(SKU|CODE|BC|BARCODE)\s*[:=]\s*/i, '').trim() || rawTrimmed;
+      } else if (parts[0] && !/^(MRP|PRICE|RS\.?|BDT|TK|৳)/i.test(parts[0])) {
+        // Handle simple "CODE | 750" or "CODE | NAME | 750"
+        cleanCode = parts[0];
       }
-      if (parts[1]) qrParsedName = parts[1];
-      if (parts[2]) {
-        const numMatch = parts[2].match(/(\d+(\.\d+)?)/);
+      if (/SKU:/i.test(rawTrimmed)) {
+        if (parts[1] && !/^(SKU|MRP|PRICE|RS\.?|BDT|৳|\d)/i.test(parts[1])) qrParsedName = parts[1];
+      } else if (parts.length >= 3 && !/^\d+(\.\d+)?$/.test(parts[1])) {
+        qrParsedName = parts[1];
+      }
+      const pricePart =
+        parts.find((p) => /^(MRP|PRICE|RATE|RS\.?|BDT|TK|৳)/i.test(p)) ||
+        parts.find((p, idx) => idx > 0 && /^\d+(\.\d+)?$/.test(p));
+      if (pricePart) {
+        const numMatch = pricePart.match(/(\d+(?:\.\d+)?)/);
         if (numMatch) qrParsedPrice = parseFloat(numMatch[1]) || 0;
       }
+    } else if (/(?:^|[\s,;])(?:MRP|PRICE|RATE)\s*[:=]\s*(\d+(?:\.\d+)?)/i.test(rawTrimmed)) {
+      const priceMatch = rawTrimmed.match(/(?:MRP|PRICE|RATE)\s*[:=]\s*(\d+(?:\.\d+)?)/i);
+      if (priceMatch) qrParsedPrice = parseFloat(priceMatch[1]) || 0;
+      const skuMatch = rawTrimmed.match(/(?:SKU|CODE|BC|BARCODE)\s*[:=]\s*([A-Za-z0-9\-_.]+)/i);
+      if (skuMatch) cleanCode = skuMatch[1].trim();
     }
 
     const lowerCode = cleanCode.toLowerCase();
-    const normCode = lowerCode.replace(/[^a-z0-9]/g, '');
+    const normalizeAlphaNum = (val: string) =>
+      (val || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normCode = normalizeAlphaNum(cleanCode);
+
+    // EAN-13 checksum normalization helper (matches 12-digit base or corrected check digit)
+    const numericOnly = cleanCode.replace(/\D/g, '');
+    const isEanNumeric =
+      /^\d+$/.test(normCode) && (numericOnly.length === 12 || numericOnly.length === 13);
+    const scannedEan13 = isEanNumeric ? makeValidEan13(numericOnly) : '';
+    const scannedEanBase12 = isEanNumeric ? numericOnly.slice(0, 12) : '';
+
+    const isCodeEquivalent = (candidateRaw?: string): boolean => {
+      const cTrim = bengaliToEnglishDigits(candidateRaw || '').trim();
+      if (!cTrim) return false;
+      const cLower = cTrim.toLowerCase();
+      if (cLower === lowerCode) return true;
+      const cNorm = normalizeAlphaNum(cTrim);
+      if (normCode.length >= 2 && cNorm === normCode) return true;
+      if (isEanNumeric && /^\d{12,13}$/.test(cNorm)) {
+        const cEan = makeValidEan13(cNorm);
+        if (cEan === scannedEan13 || cNorm.slice(0, 12) === scannedEanBase12) return true;
+      }
+      return false;
+    };
 
     // Always read the freshest products + synced cloud barcodes from storageService + props
     const storedProds = storageService.getProducts();
@@ -804,10 +948,6 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       }
     }
     const freshProducts = Array.from(prodMap.values());
-
-    // Helper to extract valid price from design/synced/past records
-    const normalizeAlphaNum = (val: string) =>
-      (val || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 
     // 1A. PHASE 1 — EXACT MATCHES ACROSS ALL SOURCES FIRST
     // Never let prefix/fuzzy matches intercept a 1-character different SKU!
@@ -826,27 +966,22 @@ export const BillingTab: React.FC<BillingTabProps> = ({
           p.name.trim().toLowerCase() === lowerCode
       );
 
-    // 1B. Normalized exact alphanumeric match in freshProducts (e.g. "ZF-1678" === "ZF1678")
+    // 1B. Normalized alphanumeric / EAN-13 check-digit match in freshProducts (e.g. "ZF-1678" === "ZF1678", or 12- vs 13-digit EAN)
     if ((!matchedProd || matchedProd.price <= 0) && normCode.length >= 2) {
-      const normMatch = freshProducts.find((p) => {
-        const pNorm = normalizeAlphaNum(p.barcode || '');
-        return pNorm.length >= 2 && pNorm === normCode && p.price > 0;
-      });
+      const normMatch = freshProducts.find(
+        (p) => p.price > 0 && isCodeEquivalent(p.barcode)
+      );
       if (normMatch) matchedProd = normMatch;
     }
 
-    // 1C. Cloud-Synced Barcodes Registry — EXACT match first (before any prefix matching anywhere!)
+    // 1C. Cloud-Synced Barcodes Registry — EXACT & EAN-13 equivalent match first
     const syncedBarcodes = storageService.getSyncedBarcodes();
     if (!matchedProd || matchedProd.price <= 0) {
       const exactSyncedBc =
         syncedBarcodes.find(
           (b) => Number(b.price) > 0 && b.barcode.trim().toLowerCase() === lowerCode
         ) ||
-        syncedBarcodes.find((b) => {
-          if (Number(b.price) <= 0) return false;
-          const bNorm = normalizeAlphaNum(b.barcode);
-          return normCode.length >= 2 && bNorm === normCode;
-        });
+        syncedBarcodes.find((b) => Number(b.price) > 0 && isCodeEquivalent(b.barcode));
 
       if (exactSyncedBc && Number(exactSyncedBc.price) > 0) {
         matchedProd = {
@@ -866,12 +1001,11 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       }
     }
 
-    // 1D. Saved Barcode Label Studio config — EXACT match
+    // 1D. Saved Barcode Label Studio config — EXACT & EAN-13 equivalent match
     const savedDesign = storageService.getBarcodeCustomDesign();
     if ((!matchedProd || matchedProd.price <= 0) && savedDesign && savedDesign.barcodeValue) {
-      const dCode = normalizeAlphaNum(savedDesign.barcodeValue);
       const dPrice = Number(savedDesign.salePrice || savedDesign.mrp || 0);
-      if (dCode && dCode === normCode && dPrice > 0) {
+      if (dPrice > 0 && isCodeEquivalent(savedDesign.barcodeValue)) {
         const dName =
           matchedProd?.name ||
           (savedDesign.itemName || '').trim() ||
@@ -1098,20 +1232,24 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     }
   }, [billItems, allSavedProducts]);
 
-  // Barcode Auto-Lookup in Inventory + Add 1 Item to Billing Cart + Refresh Input (With Duplicate Guard)
+  // Barcode Auto-Lookup in Inventory + Instant Add 1 Item to Billing Cart + Refresh Input (With Duplicate Guard)
   const handleBarcodeScanned = (rawScannedCode: string): ScanResult => {
-    const now = Date.now();
-    // 1. Strict 900ms debouncing timer between any consecutive scans to prevent rapid 2-3 quantity multi-trigger
-    if (now - lastGlobalScanTimeRef.current < 900) {
-      return { matched: false };
-    }
-
     const { cleanCode, matchedProd } = resolveProductByBarcodeCode(rawScannedCode);
-    if (!cleanCode) return { matched: false };
-
-    lastGlobalScanTimeRef.current = now;
+    if (!cleanCode) return { matched: false, ignored: true };
 
     const lowerCode = cleanCode.toLowerCase();
+    const now = Date.now();
+    // 1. Minimal bounce guard: 420ms only for the EXACT same code, 100ms for different consecutive codes (instant multi-item scan)
+    const isSameAsLast = lastGlobalScanCodeRef.current === lowerCode;
+    if (
+      (isSameAsLast && now - lastGlobalScanTimeRef.current < 420) ||
+      (!isSameAsLast && now - lastGlobalScanTimeRef.current < 100)
+    ) {
+      return { matched: false, ignored: true };
+    }
+
+    lastGlobalScanTimeRef.current = now;
+    lastGlobalScanCodeRef.current = lowerCode;
 
     const resolvedName = matchedProd ? matchedProd.name : `Item (${cleanCode})`;
     const resolvedPrice =
@@ -1124,8 +1262,9 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     const newItemId = 'item-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
 
     // Check if this item is already present in current bill OR in-flight synchronous cache
+    const currentItems = billItemsRef.current;
     const inFlightItem = inFlightScannedCodesRef.current.get(lowerCode);
-    const existingIndex = billItems.findIndex((it) => {
+    const existingIndex = currentItems.findIndex((it) => {
       const itBc = (it.barcode || '').trim().toLowerCase();
       if (itBc) {
         return itBc === lowerCode;
@@ -1137,15 +1276,85 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       );
     });
 
-    const existingItem = existingIndex >= 0 ? billItems[existingIndex] : inFlightItem || null;
+    const existingItem = existingIndex >= 0 ? currentItems[existingIndex] : inFlightItem || null;
 
     if (existingItem) {
+      const duplicateMode = scanPrefs.duplicateMode || 'ask';
+
+      if (duplicateMode === 'prevent') {
+        playBarcodeWarningBeep(true);
+        try {
+          if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+        } catch {}
+        setScanStatusBanner({
+          message: isBn
+            ? `⚠️ "${existingItem.name}" ইতিমধ্যে বিলে আছে — ১টিতে বহাল রাখা হয়েছে`
+            : `⚠️ "${existingItem.name}" already in bill — held at 1`,
+          type: 'warning',
+        });
+        setTimeout(() => setScanStatusBanner(null), 3000);
+        return {
+          matched: true,
+          itemName: existingItem.name,
+          price: existingItem.price,
+          isDuplicate: true,
+          currentQty: existingItem.qty,
+          prevented: true,
+        };
+      }
+
+      if (duplicateMode === 'cooldown') {
+        const nextQty = existingItem.qty + 1;
+        const unitPrice = existingItem.price > 0 ? existingItem.price : resolvedPrice;
+        const updatedItem: BillItem = {
+          ...existingItem,
+          price: unitPrice,
+          qty: nextQty,
+          total: Math.round(unitPrice * nextQty * 100) / 100,
+        };
+        inFlightScannedCodesRef.current.set(lowerCode, updatedItem);
+        billItemsRef.current = currentItems.map((it) =>
+          it.id === existingItem.id ||
+          (it.barcode && it.barcode.trim().toLowerCase() === lowerCode)
+            ? updatedItem
+            : it
+        );
+        setBillItems((prev) =>
+          prev.map((it) =>
+            it.id === existingItem.id ||
+            (it.barcode && it.barcode.trim().toLowerCase() === lowerCode)
+              ? {
+                  ...it,
+                  price: it.price > 0 ? it.price : resolvedPrice,
+                  qty: it.qty + 1,
+                  total: Math.round((it.price > 0 ? it.price : resolvedPrice) * (it.qty + 1) * 100) / 100,
+                }
+              : it
+          )
+        );
+        playBarcodeBeep(true);
+        setScanStatusBanner({
+          message: isBn
+            ? `✅ "${existingItem.name}" সংখ্যা বেড়ে ${nextQty} হয়েছে`
+            : `✅ "${existingItem.name}" qty updated to ${nextQty}`,
+          type: 'success',
+        });
+        setTimeout(() => setScanStatusBanner(null), 2800);
+        return {
+          matched: true,
+          itemName: existingItem.name,
+          price: unitPrice,
+          isDuplicate: true,
+          currentQty: nextQty,
+        };
+      }
+
+      // Default ('ask'): Prompt confirmation
       playBarcodeWarningBeep(true);
       try {
         if (navigator.vibrate) navigator.vibrate(80);
       } catch {}
 
-      // Prompt confirmation: "This item is already in the list. Do you want to add another unit?"
       setDuplicateConfirmItem({
         item: existingItem,
         barcode: cleanCode,
@@ -1185,6 +1394,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       productId: matchedProd?.id,
     };
     inFlightScannedCodesRef.current.set(lowerCode, newCartItem);
+    billItemsRef.current = [...currentItems, newCartItem];
     setBillItems((prev) => [...prev, newCartItem]);
 
     // If an unlisted barcode still has 0 price, open inline rate editor automatically so user can type rate immediately
@@ -1205,7 +1415,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     setItemPrice('');
     setItemQty('1');
     setShowSuggestions(false);
-    if (resolvedPrice > 0) {
+    if (resolvedPrice > 0 && !isBarcodeScannerOpen) {
       setTimeout(() => {
         nameInputRef.current?.focus();
       }, 30);
@@ -1645,8 +1855,10 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       const { matchedProd } = resolveProductByBarcodeCode(candidate);
       const looksLikeBarcodeSku =
         Boolean(matchedProd) ||
-        /^[A-Za-z]{1,3}\d{3,}$/.test(candidate) ||
-        /^\d{4,}$/.test(candidate);
+        /^[A-Za-z0-9][A-Za-z0-9\-_.]{2,}$/.test(candidate) && /\d{3,}/.test(candidate) ||
+        /^\d{4,}$/.test(candidate) ||
+        (/\|/.test(candidate) && /SKU:|MRP:|PRICE:/i.test(candidate)) ||
+        (candidate.startsWith('{') && candidate.endsWith('}'));
 
       if (looksLikeBarcodeSku) {
         e.preventDefault();
@@ -1712,22 +1924,33 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       : 0;
 
   const postDiscountSubtotal = Math.max(0, subtotal - discountAmount);
+
+  // Loyalty Points Redemption Math
+  const loyaltyPointValue = Math.max(0.1, settings.loyaltyPointValue ?? 1);
+  const maxRedeemablePoints =
+    settings.enableLoyaltyPoints !== false && matchedLoyaltyCustomer && matchedLoyaltyCustomer.points > 0
+      ? Math.min(matchedLoyaltyCustomer.points, Math.floor(postDiscountSubtotal / loyaltyPointValue))
+      : 0;
+  const actualRedeemedPoints = redeemLoyaltyPoints ? maxRedeemablePoints : 0;
+  const loyaltyDiscountAmount = Math.round(actualRedeemedPoints * loyaltyPointValue * 100) / 100;
+  const postLoyaltySubtotal = Math.max(0, postDiscountSubtotal - loyaltyDiscountAmount);
+
   let liveTaxableAmount = 0;
   let liveTotalTaxAmount = 0;
   let liveCgstAmount = 0;
   let liveSgstAmount = 0;
   let liveIgstAmount = 0;
-  let finalCalculatedGrandTotal = postDiscountSubtotal;
+  let finalCalculatedGrandTotal = postLoyaltySubtotal;
 
-  if (isGstBill && postDiscountSubtotal > 0 && gstRate > 0) {
+  if (isGstBill && postLoyaltySubtotal > 0 && gstRate > 0) {
     if (isGstInclusive) {
       // Inclusive: Tax included within price
-      liveTaxableAmount = Math.round((postDiscountSubtotal / (1 + (gstRate / 100))) * 100) / 100;
-      liveTotalTaxAmount = Math.round((postDiscountSubtotal - liveTaxableAmount) * 100) / 100;
-      finalCalculatedGrandTotal = postDiscountSubtotal;
+      liveTaxableAmount = Math.round((postLoyaltySubtotal / (1 + (gstRate / 100))) * 100) / 100;
+      liveTotalTaxAmount = Math.round((postLoyaltySubtotal - liveTaxableAmount) * 100) / 100;
+      finalCalculatedGrandTotal = postLoyaltySubtotal;
     } else {
       // Exclusive: Tax added on top of price
-      liveTaxableAmount = postDiscountSubtotal;
+      liveTaxableAmount = postLoyaltySubtotal;
       liveTotalTaxAmount = Math.round(((liveTaxableAmount * gstRate) / 100) * 100) / 100;
       finalCalculatedGrandTotal = Math.round((liveTaxableAmount + liveTotalTaxAmount) * 100) / 100;
     }
@@ -1739,12 +1962,29 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       liveIgstAmount = liveTotalTaxAmount;
     }
   } else if (isGstBill) {
-    liveTaxableAmount = postDiscountSubtotal;
+    liveTaxableAmount = postLoyaltySubtotal;
   }
 
   const grandTotal = finalCalculatedGrandTotal;
-  const paidNum = parseFloat(paidAmount) || 0;
+  const splitCashNum = Math.max(0, parseFloat(splitCash) || 0);
+  const splitUpiNum = Math.max(0, parseFloat(splitUpi) || 0);
+  const splitCardNum = Math.max(0, parseFloat(splitCard) || 0);
+  const splitDueNum = Math.max(0, parseFloat(splitDue) || 0);
+  const splitEnteredPaid = splitCashNum + splitUpiNum + splitCardNum;
+  const splitTotalAssigned = splitEnteredPaid + splitDueNum;
+  const splitRemainingToAssign = Math.max(0, Math.round((grandTotal - splitTotalAssigned) * 100) / 100);
+
+  const paidNum = paymentMethod === 'split' ? splitEnteredPaid : parseFloat(paidAmount) || 0;
   const changeAmount = Math.max(0, paidNum - grandTotal);
+
+  const loyaltyEarnRate = Math.max(1, settings.loyaltyEarnPerAmount || 100);
+  const estimatedLoyaltyPointsEarned =
+    settings.enableLoyaltyPoints !== false &&
+    paymentMethod !== 'estimate' &&
+    !isEstimateBill &&
+    customerPhone.replace(/\D/g, '').length >= 6
+      ? Math.floor(grandTotal / loyaltyEarnRate)
+      : 0;
 
   // Automatically switch Estimate -> Cash when user enters a positive Advance/Paid amount
   const handlePaidAmountChange = (rawVal: string) => {
@@ -1754,6 +1994,123 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       setPaymentMethod('cash');
       setIsEstimateBill(false);
     }
+  };
+
+  // Hold / Park Current Bill & Resume Handlers
+  const handleHoldCurrentBill = () => {
+    let itemsToHold = [...billItems];
+    if (hasPendingItem) {
+      const validQty = !isNaN(pendingQty) && pendingQty > 0 ? pendingQty : 1;
+      itemsToHold.push({
+        id: 'item-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+        name: isAllCaps ? itemName.trim().toUpperCase() : itemName.trim(),
+        price: pendingPrice,
+        qty: validQty,
+        unit: itemUnit.trim() || undefined,
+        total: Math.round(pendingPrice * validQty * 100) / 100,
+        noDiscount: itemNoDiscount,
+      });
+    }
+    if (itemsToHold.length === 0) {
+      setScanStatusBanner({
+        message: isBn ? 'হোল্ড করার জন্য অন্তত ১টি আইটেম যোগ করুন' : 'Add at least 1 item to hold bill',
+        type: 'warning',
+      });
+      setTimeout(() => setScanStatusBanner(null), 2500);
+      return;
+    }
+
+    const heldSubtotal = itemsToHold.reduce((s, it) => s + (Number(it.total) || 0), 0);
+    storageService.saveHeldBill({
+      counterName: settings.counterNumber || 'COUNTER 01',
+      cashierName: activeCashierName,
+      customerName: customerName.trim() || undefined,
+      customerPhone: customerPhone.trim() || undefined,
+      note: holdNoteInput.trim() || undefined,
+      items: itemsToHold,
+      subtotal: Math.round(heldSubtotal * 100) / 100,
+      discountType,
+      discountValue,
+      isGstBill,
+      customerGst: customerGst.trim() || undefined,
+      gstRate,
+      taxType,
+      isGstInclusive,
+    });
+
+    const updated = storageService.getHeldBills();
+    setHeldBills(updated);
+    onClearBill();
+    setItemName('');
+    setItemPrice('');
+    setItemQty('1');
+    setCustomerName('');
+    setCustomerPhone('');
+    setDiscountValue('');
+    setPaidAmount('');
+    setSplitCash('');
+    setSplitUpi('');
+    setSplitCard('');
+    setSplitDue('');
+    setRedeemLoyaltyPoints(false);
+    setHoldNoteInput('');
+    try {
+      localStorage.removeItem(BILLING_CART_DRAFT_KEY);
+    } catch {}
+    setScanStatusBanner({
+      message: isBn
+        ? `⏸ বিল হোল্ড করা হয়েছে (${updated.length}টি কিউতে)`
+        : `⏸ Bill parked (${updated.length} held)`,
+      type: 'success',
+    });
+    setTimeout(() => setScanStatusBanner(null), 3000);
+  };
+
+  const handleResumeHeldBill = (held: HeldBill) => {
+    // Auto-park active non-empty cart before resuming so nothing is lost
+    if (billItems.length > 0) {
+      const currentSub = billItems.reduce((s, it) => s + (Number(it.total) || 0), 0);
+      storageService.saveHeldBill({
+        counterName: settings.counterNumber || 'COUNTER 01',
+        cashierName: activeCashierName,
+        customerName: customerName.trim() || undefined,
+        customerPhone: customerPhone.trim() || undefined,
+        items: billItems,
+        subtotal: Math.round(currentSub * 100) / 100,
+        discountType,
+        discountValue,
+        isGstBill,
+        customerGst: customerGst.trim() || undefined,
+        gstRate,
+        taxType,
+        isGstInclusive,
+      });
+    }
+
+    setBillItems(held.items || []);
+    setCustomerName(held.customerName || '');
+    setCustomerPhone(held.customerPhone || '');
+    setDiscountType(held.discountType || 'fixed');
+    setDiscountValue(held.discountValue || '');
+    setIsGstBill(Boolean(held.isGstBill));
+    setCustomerGst(held.customerGst || '');
+    if (held.gstRate) setGstRate(held.gstRate);
+    if (held.taxType) setTaxType(held.taxType);
+    if (held.isGstInclusive !== undefined) setIsGstInclusive(held.isGstInclusive);
+
+    const remaining = storageService.deleteHeldBill(held.id);
+    setHeldBills(remaining);
+    setShowHeldBillsModal(false);
+    setScanStatusBanner({
+      message: isBn ? '▶ হোল্ড করা বিল লোড হয়েছে' : '▶ Held bill resumed',
+      type: 'success',
+    });
+    setTimeout(() => setScanStatusBanner(null), 2500);
+  };
+
+  const handleDeleteHeldBill = (id: string) => {
+    const remaining = storageService.deleteHeldBill(id);
+    setHeldBills(remaining);
   };
 
   // Khatabook Calculator Save Handler
@@ -1878,6 +2235,8 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     setEditItemQty(String(item.qty));
     setEditItemUnit(item.unit || '');
     setEditItemNoDiscount(Boolean(item.noDiscount));
+    setEditItemDiscountType(item.itemDiscountType || 'fixed');
+    setEditItemDiscountValue(item.itemDiscountValue && item.itemDiscountValue > 0 ? String(item.itemDiscountValue) : '');
     setEditFocusField(focusField);
   };
 
@@ -1887,6 +2246,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     const parsedPrice = parseFloat(editItemPrice);
     const parsedQty = parseFloat(editItemQty);
     const cleanUnit = editItemUnit.trim() || undefined;
+    const rawItemDisc = Math.max(0, parseFloat(editItemDiscountValue) || 0);
 
     if (!cleanName) {
       setScanStatusBanner({
@@ -1905,6 +2265,14 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       return;
     }
     const finalQty = isNaN(parsedQty) || parsedQty <= 0 ? 1 : parsedQty;
+    const lineGross = Math.round(parsedPrice * finalQty * 100) / 100;
+    const itemDiscAmt =
+      rawItemDisc > 0
+        ? editItemDiscountType === 'percent'
+          ? Math.round((lineGross * Math.min(100, rawItemDisc)) / 100 * 100) / 100
+          : Math.min(lineGross, rawItemDisc)
+        : 0;
+    const finalLineTotal = Math.max(0, Math.round((lineGross - itemDiscAmt) * 100) / 100);
 
     setBillItems((prev) =>
       prev.map((item) => {
@@ -1921,6 +2289,16 @@ export const BillingTab: React.FC<BillingTabProps> = ({
             barcode: itemBarcode,
             noDiscount: editItemNoDiscount,
           });
+          const bcSyncEntry = {
+            id: `bc_${itemBarcode.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+            barcode: itemBarcode,
+            productName: cleanName,
+            productId: item.productId || '',
+            price: parsedPrice,
+            unit: cleanUnit || item.unit || 'Pcs',
+          };
+          storageService.upsertSyncedBarcode(bcSyncEntry);
+          firebaseService.syncBarcode(bcSyncEntry);
           if (onQuickSaveProduct) {
             onQuickSaveProduct({
               name: cleanName,
@@ -1936,7 +2314,11 @@ export const BillingTab: React.FC<BillingTabProps> = ({
           qty: finalQty,
           unit: cleanUnit,
           barcode: itemBarcode || item.barcode,
-          total: Math.round(parsedPrice * finalQty * 100) / 100,
+          originalPrice: itemDiscAmt > 0 ? parsedPrice : undefined,
+          itemDiscountType: itemDiscAmt > 0 ? editItemDiscountType : undefined,
+          itemDiscountValue: itemDiscAmt > 0 ? rawItemDisc : undefined,
+          itemDiscountAmount: itemDiscAmt > 0 ? itemDiscAmt : undefined,
+          total: finalLineTotal,
           noDiscount: editItemNoDiscount,
         };
       })
@@ -1984,20 +2366,30 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       finalDiscountAmount = Math.min(finalEligibleSubtotal, rawDiscount);
     }
     const finalPostDiscount = Math.max(0, finalSubtotal - finalDiscountAmount);
+
+    // Loyalty Points Redemption for Final Bill
+    const finalMaxRedeem =
+      settings.enableLoyaltyPoints !== false && matchedLoyaltyCustomer && matchedLoyaltyCustomer.points > 0
+        ? Math.min(matchedLoyaltyCustomer.points, Math.floor(finalPostDiscount / loyaltyPointValue))
+        : 0;
+    const finalRedeemedPts = redeemLoyaltyPoints ? finalMaxRedeem : 0;
+    const finalLoyaltyDiscount = Math.round(finalRedeemedPts * loyaltyPointValue * 100) / 100;
+    const finalPostLoyalty = Math.max(0, finalPostDiscount - finalLoyaltyDiscount);
+
     let finalTaxableAmount = 0;
     let finalTotalTaxAmount = 0;
     let finalCgstAmount = 0;
     let finalSgstAmount = 0;
     let finalIgstAmount = 0;
-    let computedFinalGrandTotal = finalPostDiscount;
+    let computedFinalGrandTotal = finalPostLoyalty;
 
-    if (isGstBill && finalPostDiscount > 0 && gstRate > 0) {
+    if (isGstBill && finalPostLoyalty > 0 && gstRate > 0) {
       if (isGstInclusive) {
-        finalTaxableAmount = Math.round((finalPostDiscount / (1 + (gstRate / 100))) * 100) / 100;
-        finalTotalTaxAmount = Math.round((finalPostDiscount - finalTaxableAmount) * 100) / 100;
-        computedFinalGrandTotal = finalPostDiscount;
+        finalTaxableAmount = Math.round((finalPostLoyalty / (1 + (gstRate / 100))) * 100) / 100;
+        finalTotalTaxAmount = Math.round((finalPostLoyalty - finalTaxableAmount) * 100) / 100;
+        computedFinalGrandTotal = finalPostLoyalty;
       } else {
-        finalTaxableAmount = finalPostDiscount;
+        finalTaxableAmount = finalPostLoyalty;
         finalTotalTaxAmount = Math.round(((finalTaxableAmount * gstRate) / 100) * 100) / 100;
         computedFinalGrandTotal = Math.round((finalTaxableAmount + finalTotalTaxAmount) * 100) / 100;
       }
@@ -2009,7 +2401,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
         finalIgstAmount = finalTotalTaxAmount;
       }
     } else if (isGstBill) {
-      finalTaxableAmount = finalPostDiscount;
+      finalTaxableAmount = finalPostLoyalty;
     }
 
     const finalGrandTotal = computedFinalGrandTotal;
@@ -2033,19 +2425,42 @@ export const BillingTab: React.FC<BillingTabProps> = ({
 
     const isThisAnEstimate = paymentMethod === 'estimate' || isEstimateBill;
 
-    const actualPaid =
-      isThisAnEstimate
-        ? 0
-        : paidAmount.trim() !== ''
-        ? paidNum
-        : paymentMethod === 'due' || isTailoring
-        ? 0
-        : finalGrandTotal;
+    // Build Split Payment Tenders if Split Payment mode is active
+    let computedPaymentSplits: PaymentSplitItem[] | undefined = undefined;
+    let actualPaid = 0;
+    if (isThisAnEstimate) {
+      actualPaid = 0;
+    } else if (paymentMethod === 'split') {
+      const splits: PaymentSplitItem[] = [];
+      if (splitCashNum > 0) splits.push({ method: 'cash', amount: splitCashNum });
+      if (splitUpiNum > 0) splits.push({ method: 'upi', amount: splitUpiNum });
+      if (splitCardNum > 0) splits.push({ method: 'card', amount: splitCardNum });
+      const paidSplitSum = splitCashNum + splitUpiNum + splitCardNum;
+      const effectiveSplitDue = Math.max(splitDueNum, Math.max(0, finalGrandTotal - paidSplitSum));
+      if (effectiveSplitDue > 0) splits.push({ method: 'due', amount: Math.round(effectiveSplitDue * 100) / 100 });
+      computedPaymentSplits = splits;
+      actualPaid = paidSplitSum;
+    } else {
+      actualPaid =
+        paidAmount.trim() !== ''
+          ? paidNum
+          : paymentMethod === 'due' || isTailoring
+          ? 0
+          : finalGrandTotal;
+    }
+
     const balanceAmount =
       isThisAnEstimate
         ? 0
-        : Math.max(0, finalGrandTotal - actualPaid);
+        : Math.max(0, Math.round((finalGrandTotal - actualPaid) * 100) / 100);
     const hasMeasurements = Object.values(measurements).some((v) => Boolean(v && String(v).trim()));
+
+    const finalEarnedPoints =
+      !isThisAnEstimate &&
+      settings.enableLoyaltyPoints !== false &&
+      customerPhone.replace(/\D/g, '').length >= 6
+        ? Math.floor(finalGrandTotal / loyaltyEarnRate)
+        : 0;
 
     const bill: BillInvoice = {
       id: 'inv-' + Date.now(),
@@ -2057,6 +2472,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       customerPhone: customerPhone.trim() || undefined,
       cashierName: activeCashierName,
       cashierId: activeOperatorCode,
+      counterName: settings.counterNumber?.trim() || 'COUNTER 01',
       userId: userProfile?.ownerEmail || userProfile?.email || (typeof window !== 'undefined' ? localStorage.getItem('thermal_pos_store_owner_email') : '') || 'uddinfahad89@gmail.com',
       storeId: userProfile?.storeId || userProfile?.shopId || 'classic-fashion',
       items: finalItems,
@@ -2066,6 +2482,9 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       discountValue: rawDiscount,
       showDiscountOnPrint,
       discountPrintMode: showDiscountOnPrint ? 'item_discount' : 'standard_discount',
+      loyaltyPointsEarned: finalEarnedPoints > 0 ? finalEarnedPoints : undefined,
+      loyaltyPointsRedeemed: finalRedeemedPts > 0 ? finalRedeemedPts : undefined,
+      loyaltyDiscount: finalLoyaltyDiscount > 0 ? finalLoyaltyDiscount : undefined,
       grandTotal: finalGrandTotal,
       isGstBill: Boolean(isGstBill),
       ...(isGstBill
@@ -2082,6 +2501,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
           }
         : {}),
       paymentMethod: isThisAnEstimate ? 'estimate' : paymentMethod,
+      paymentSplits: computedPaymentSplits,
       paymentStatus: isThisAnEstimate
         ? 'ESTIMATE'
         : balanceAmount <= 0
@@ -2123,6 +2543,11 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     setCustomerPhone('');
     setDiscountValue('');
     setPaidAmount('');
+    setSplitCash('');
+    setSplitUpi('');
+    setSplitCard('');
+    setSplitDue('');
+    setRedeemLoyaltyPoints(false);
     const resetMethod = settings.defaultPaymentMethod || 'estimate';
     setPaymentMethod(resetMethod);
     setIsEstimateBill(resetMethod === 'estimate');
@@ -2182,6 +2607,183 @@ export const BillingTab: React.FC<BillingTabProps> = ({
         fontSize: tabletInfo.scaleMultiplier !== 1 ? `${tabletInfo.scaleMultiplier * 100}%` : undefined,
       }}
     >
+
+      {/* 0. MALL COUNTER OPERATIONS BAR (Quick Catalog, Hold/Resume, Return/Exchange, Shift Z-Report, Loyalty CRM) */}
+      <div
+        id="mall-counter-ops-bar"
+        className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"
+      >
+        <button
+          type="button"
+          onClick={() => setShowQuickCatalog((prev) => !prev)}
+          className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+            showQuickCatalog
+              ? 'bg-blue-600 text-white border-blue-600'
+              : 'bg-white text-stone-700 border-stone-200 hover:bg-stone-50'
+          }`}
+        >
+          <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+          <span>{isBn ? 'দ্রুত ক্যাটালগ' : 'Quick Catalog'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleHoldCurrentBill}
+          disabled={!canCheckout}
+          className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            canCheckout
+              ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200 cursor-pointer'
+              : 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed'
+          }`}
+        >
+          <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{isBn ? 'বিল হোল্ড' : 'Hold Bill'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowHeldBillsModal(true)}
+          className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+            heldBills.length > 0
+              ? 'bg-amber-500 text-stone-950 border-amber-500'
+              : 'bg-white text-stone-700 border-stone-200 hover:bg-stone-50'
+          }`}
+        >
+          <PlayCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{isBn ? 'হোল্ড বিল' : 'Held Bills'}</span>
+          <span
+            className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-black ${
+              heldBills.length > 0 ? 'bg-stone-950 text-white' : 'bg-stone-200 text-stone-700'
+            }`}
+          >
+            {heldBills.length}
+          </span>
+        </button>
+
+        {onOpenReturnExchange && (
+          <button
+            type="button"
+            onClick={() => onOpenReturnExchange()}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border border-rose-200 bg-rose-50/80 hover:bg-rose-100 text-rose-700 transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+            <span>{isBn ? 'রিটার্ন / এক্সচেঞ্জ' : 'Return / Exchange'}</span>
+          </button>
+        )}
+
+        {onOpenShiftRegister && (
+          <button
+            type="button"
+            onClick={onOpenShiftRegister}
+            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeShift
+                ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                : 'bg-white hover:bg-stone-50 text-stone-700 border-stone-200'
+            }`}
+          >
+            {activeShift ? (
+              <LockOpen className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+            )}
+            <span>
+              {activeShift
+                ? isBn
+                  ? 'শিফট / ক্যাশ ড্রয়ার (খোলা)'
+                  : 'Shift Drawer (Open)'
+                : isBn
+                ? 'শিফট ওপেন / Z-রিপোর্ট'
+                : 'Shift / Z-Report'}
+            </span>
+          </button>
+        )}
+
+        {onOpenLoyaltyDirectory && (
+          <button
+            type="button"
+            onClick={onOpenLoyaltyDirectory}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 text-indigo-800 transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Award className="w-3.5 h-3.5 shrink-0" />
+            <span>{isBn ? 'লয়্যালটি পয়েন্টস' : 'Loyalty CRM'}</span>
+          </button>
+        )}
+      </div>
+
+      {/* 0B. COLLAPSIBLE FAST TOUCH QUICK CATALOG GRID */}
+      {showQuickCatalog && (
+        <div className="bg-white rounded-2xl p-3 sm:p-4 border border-stone-200 space-y-2.5 animate-in fade-in duration-150">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+              {catalogCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCatalogCategoryFilter(cat)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    catalogCategoryFilter === cat
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-stone-50 text-stone-700 border-stone-200 hover:bg-stone-100'
+                  }`}
+                >
+                  {cat === 'all' ? (isBn ? 'সব পণ্য' : 'All Items') : cat}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowQuickCatalog(false)}
+              className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {quickCatalogProducts.length === 0 ? (
+            <div className="py-5 text-center text-xs text-stone-500">
+              {isBn ? 'ক্যাটালগে কোনো পণ্য নেই' : 'No saved products in catalog'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 max-h-60 overflow-y-auto pr-0.5">
+              {quickCatalogProducts.map((prod) => {
+                const stockNum = Number(prod.stock) || 0;
+                const lowLimit = settings.lowStockThreshold ?? 5;
+                const isLow = stockNum > 0 && stockNum <= lowLimit;
+                const isOut = stockNum <= 0;
+                return (
+                  <button
+                    key={prod.id}
+                    type="button"
+                    onClick={() => handleQuickAddFromCatalog(prod)}
+                    className="p-2.5 rounded-xl bg-stone-50 hover:bg-blue-50/80 border border-stone-200 hover:border-blue-300 text-left transition-all active:scale-95 cursor-pointer flex flex-col justify-between gap-1.5"
+                  >
+                    <div className="text-xs font-bold text-stone-900 line-clamp-2 leading-tight">
+                      {prod.name}
+                    </div>
+                    <div className="flex items-center justify-between gap-1 pt-0.5">
+                      <span className="font-mono tabular-nums font-black text-xs text-blue-700">
+                        {sym || 'Rs.'}{prod.price.toFixed(0)}
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.2 rounded font-bold flex items-center gap-0.5 ${
+                          isOut
+                            ? 'bg-rose-100 text-rose-700'
+                            : isLow
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {isLow && <AlertTriangle className="w-2.5 h-2.5" />}
+                        <span>{stockNum}</span>
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 1. CUSTOMER DETAILS CARD (SECTION 1 - TOP) */}
       <div
@@ -2369,6 +2971,66 @@ export const BillingTab: React.FC<BillingTabProps> = ({
             </span>
           </div>
         )}
+
+        {/* Live Customer Loyalty & Membership Strip */}
+        {settings.enableLoyaltyPoints !== false &&
+          (matchedLoyaltyCustomer || customerPhone.replace(/\D/g, '').length >= 6) && (
+            <div className="mt-2 px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-200 flex items-center justify-between gap-2 text-xs flex-wrap">
+              {matchedLoyaltyCustomer ? (
+                <>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Award className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <span className="font-bold text-indigo-950 truncate">
+                      {matchedLoyaltyCustomer.tier} •{' '}
+                      <span className="font-mono tabular-nums font-black text-indigo-700">
+                        {matchedLoyaltyCustomer.points} pts
+                      </span>
+                    </span>
+                    {estimatedLoyaltyPointsEarned > 0 && (
+                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                        +{estimatedLoyaltyPointsEarned}
+                      </span>
+                    )}
+                  </div>
+                  {maxRedeemablePoints > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRedeemLoyaltyPoints((prev) => !prev)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                        redeemLoyaltyPoints
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-indigo-700 border-indigo-300 hover:bg-indigo-100'
+                      }`}
+                    >
+                      {redeemLoyaltyPoints
+                        ? isBn
+                          ? `✓ রিডিম (${actualRedeemedPoints} pts = -${sym}${loyaltyDiscountAmount})`
+                          : `✓ Redeeming (-${sym}${loyaltyDiscountAmount})`
+                        : isBn
+                        ? `পয়েন্ট রিডিম করুন (${maxRedeemablePoints} pts)`
+                        : `Redeem ${maxRedeemablePoints} pts`}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="flex items-center justify-between w-full gap-2">
+                  <span className="text-indigo-800 font-semibold flex items-center gap-1.5">
+                    <Award className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span>
+                      {isBn
+                        ? 'নতুন লয়্যালটি মেম্বার — বিল শেষে স্বয়ংক্রিয়ভাবে পয়েন্ট যোগ হবে'
+                        : 'New Loyalty Member — points will auto-credit on checkout'}
+                    </span>
+                  </span>
+                  {estimatedLoyaltyPointsEarned > 0 && (
+                    <span className="font-mono font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded text-[11px] shrink-0">
+                      +{estimatedLoyaltyPointsEarned} pts
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
         {/* OPTIONAL GST BILL CONFIGURATION CARD (Shown only when GST Bill is toggled ON) */}
         {isGstBill && (
@@ -2758,6 +3420,11 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                     setCustomerPhone('');
                     setDiscountValue('');
                     setPaidAmount('');
+                    setSplitCash('');
+                    setSplitUpi('');
+                    setSplitCard('');
+                    setSplitDue('');
+                    setRedeemLoyaltyPoints(false);
                     const resetMethod = settings.defaultPaymentMethod || 'estimate';
                     setPaymentMethod(resetMethod);
                     setIsEstimateBill(resetMethod === 'estimate');
@@ -2787,7 +3454,15 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                   const isEditing = editingItemId === item.id;
                   const liveEditPrice = parseFloat(editItemPrice) || 0;
                   const liveEditQty = Math.max(0.01, parseFloat(editItemQty) || 1);
-                  const liveEditTotal = Math.round(liveEditPrice * liveEditQty * 100) / 100;
+                  const liveEditGross = Math.round(liveEditPrice * liveEditQty * 100) / 100;
+                  const liveRawItemDisc = Math.max(0, parseFloat(editItemDiscountValue) || 0);
+                  const liveEditItemDiscAmt =
+                    liveRawItemDisc > 0
+                      ? editItemDiscountType === 'percent'
+                        ? Math.round((liveEditGross * Math.min(100, liveRawItemDisc)) / 100 * 100) / 100
+                        : Math.min(liveEditGross, liveRawItemDisc)
+                      : 0;
+                  const liveEditTotal = Math.max(0, Math.round((liveEditGross - liveEditItemDiscAmt) * 100) / 100);
 
                   if (isEditing) {
                     return (
@@ -2810,17 +3485,42 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                             placeholder={isBn ? 'পণ্যের নাম' : 'Item Name'}
                             className="w-full min-w-[75px] bg-white border border-[#0A8057] rounded-lg px-2 py-1.5 text-xs sm:text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#0A8057]"
                           />
-                          <label className="inline-flex items-center gap-1.5 mt-1 text-[11px] font-bold text-stone-600 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={editItemNoDiscount}
-                              onChange={(e) => setEditItemNoDiscount(e.target.checked)}
-                              className="w-3.5 h-3.5 rounded text-rose-600 focus:ring-rose-500 cursor-pointer"
-                            />
-                            <span className={editItemNoDiscount ? 'text-rose-700 font-extrabold' : 'text-stone-500'}>
-                              {isBn ? '🚫 ছাড় হবে না (No Disc)' : '🚫 No Discount'}
-                            </span>
-                          </label>
+                          <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                            <label className="inline-flex items-center gap-1 text-[11px] font-bold text-stone-600 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={editItemNoDiscount}
+                                onChange={(e) => setEditItemNoDiscount(e.target.checked)}
+                                className="w-3.5 h-3.5 rounded text-rose-600 focus:ring-rose-500 cursor-pointer"
+                              />
+                              <span className={editItemNoDiscount ? 'text-rose-700 font-extrabold' : 'text-stone-500'}>
+                                {isBn ? 'ছাড় নেই' : 'No Disc'}
+                              </span>
+                            </label>
+                            <div className="inline-flex items-center gap-1 bg-white border border-stone-300 rounded-md px-1.5 py-0.5">
+                              <span className="text-[10px] font-bold text-stone-500">
+                                {isBn ? 'আইটেম ছাড়:' : 'Item Disc:'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditItemDiscountType((p) => (p === 'fixed' ? 'percent' : 'fixed'))
+                                }
+                                className="px-1 py-0.2 bg-stone-100 rounded text-[10px] font-mono font-bold text-stone-700 cursor-pointer"
+                              >
+                                {editItemDiscountType === 'percent' ? '%' : sym || 'Rs'}
+                              </button>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={editItemDiscountValue}
+                                onChange={(e) => setEditItemDiscountValue(e.target.value)}
+                                placeholder="0"
+                                className="w-12 text-[11px] font-mono font-bold text-stone-900 focus:outline-none bg-transparent"
+                              />
+                            </div>
+                          </div>
                         </td>
                         <td className="p-2 sm:p-2.5 text-center">
                           <div className="inline-flex items-center gap-1 justify-center">
@@ -2930,6 +3630,15 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                           {item.unit && item.unit !== 'Pcs' && (
                             <span className="text-[10px] text-stone-500 font-medium">
                               ({item.unit})
+                            </span>
+                          )}
+                          {(item.itemDiscountAmount || 0) > 0 && (
+                            <span className="text-[10px] font-mono font-bold text-emerald-700">
+                              {isBn ? 'আইটেম ছাড়:' : 'Item Disc:'} -{sym}
+                              {(item.itemDiscountAmount || 0).toFixed(2)}
+                              {item.itemDiscountType === 'percent' && item.itemDiscountValue
+                                ? ` (${item.itemDiscountValue}%)`
+                                : ''}
                             </span>
                           )}
                         </div>
@@ -3720,6 +4429,23 @@ export const BillingTab: React.FC<BillingTabProps> = ({
             </span>
           </div>
 
+          {loyaltyDiscountAmount > 0 && (
+            <div className="flex items-center justify-between text-xs text-indigo-700">
+              <span className="flex items-center gap-1 font-bold">
+                <Award className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isBn
+                    ? `লয়্যালটি পয়েন্ট রিডিম (${actualRedeemedPoints} pts)`
+                    : `Loyalty Redeem (${actualRedeemedPoints} pts)`}
+                </span>
+              </span>
+              <span className="font-mono font-bold">
+                -{sym}
+                {loyaltyDiscountAmount.toFixed(2)}
+              </span>
+            </div>
+          )}
+
           <div className="pt-2 border-t border-stone-200 flex items-center justify-between">
             <div>
               <span className="text-xs font-bold text-stone-800 block">{t.grandTotalText}</span>
@@ -3837,16 +4563,18 @@ export const BillingTab: React.FC<BillingTabProps> = ({
               </div>
             )}
 
-        {/* 4. BOTTOM: Payment Method Selection Buttons (Estimate | Cash | UPI | Due) */}
-        <div className="pt-1.5 border-t border-stone-100">
-          <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500 mb-1.5">
+        {/* 4. BOTTOM: Payment Method Selection Buttons (Estimate | Cash | UPI | Card | Split | Due) */}
+        <div className="pt-1.5 border-t border-stone-100 space-y-2.5">
+          <label className="block text-[11px] font-bold uppercase tracking-wider text-stone-500">
             {t.paymentModeLabel}
           </label>
-          <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2">
             {[
               { id: 'estimate', label: 'Estimate', icon: FileText },
               { id: 'cash', label: t.modeCash, icon: Banknote },
               { id: 'upi', label: t.modeUpi, icon: QrCode },
+              { id: 'card', label: isBn ? 'কার্ড' : 'Card', icon: CreditCard },
+              { id: 'split', label: isBn ? 'স্প্লিট' : 'Split', icon: Layers },
               { id: 'due', label: t.modeDue, icon: Clock },
             ].map((method) => {
               const Icon = method.icon;
@@ -3863,16 +4591,23 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                       setPaidAmount('');
                     } else {
                       setIsEstimateBill(false);
-                      if (nextMode === 'due' && paidNum >= grandTotal) {
+                      if (nextMode === 'split') {
+                        if (!splitCash && !splitUpi && !splitCard && !splitDue && grandTotal > 0) {
+                          setSplitCash(grandTotal.toFixed(2));
+                        }
+                      } else if (nextMode === 'due' && paidNum >= grandTotal) {
                         setPaidAmount('');
-                      } else if ((nextMode === 'cash' || nextMode === 'upi') && (!paidAmount || paidAmount === '0.00' || paidAmount === '')) {
+                      } else if (
+                        (nextMode === 'cash' || nextMode === 'upi' || nextMode === 'card') &&
+                        (!paidAmount || paidAmount === '0.00' || paidAmount === '')
+                      ) {
                         setPaidAmount(grandTotal > 0 ? grandTotal.toFixed(2) : '');
                       }
                     }
                   }}
-                  className={`py-2.5 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold text-center border transition-all cursor-pointer flex items-center justify-center gap-1 shadow-2xs ${
+                  className={`min-h-[40px] py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold text-center border transition-all cursor-pointer flex items-center justify-center gap-1 ${
                     isSelected
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs ring-2 ring-blue-600/20 scale-[1.02]'
+                      ? 'bg-blue-600 text-white border-blue-600'
                       : 'bg-stone-50 text-stone-700 border-stone-200 hover:bg-stone-100 hover:border-stone-300'
                   }`}
                 >
@@ -3886,6 +4621,66 @@ export const BillingTab: React.FC<BillingTabProps> = ({
               );
             })}
           </div>
+
+          {/* Split / Multi-Mode Payment Panel */}
+          {paymentMethod === 'split' && (
+            <div className="p-3 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-2.5 animate-in fade-in duration-150">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-blue-950">
+                  {isBn ? 'একাধিক মাধ্যমে পেমেন্ট ভাগ করুন (Split Payment)' : 'Split Tender Breakdown'}
+                </span>
+                <span
+                  className={`font-mono tabular-nums font-black ${
+                    splitRemainingToAssign === 0 ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {splitRemainingToAssign === 0
+                    ? isBn
+                      ? '✓ সম্পূর্ণ মিল'
+                      : '✓ Matched'
+                    : isBn
+                    ? `বাকি: ${sym}${splitRemainingToAssign.toFixed(2)}`
+                    : `Remaining: ${sym}${splitRemainingToAssign.toFixed(2)}`}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {[
+                  { label: isBn ? 'ক্যাশ (Cash)' : 'Cash', value: splitCash, setter: setSplitCash },
+                  { label: 'UPI', value: splitUpi, setter: setSplitUpi },
+                  { label: isBn ? 'কার্ড (Card)' : 'Card', value: splitCard, setter: setSplitCard },
+                  { label: isBn ? 'বাকি (Due)' : 'Due', value: splitDue, setter: setSplitDue },
+                ].map((tender) => (
+                  <div key={tender.label} className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-stone-700">{tender.label}</span>
+                      {splitRemainingToAssign > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cur = parseFloat(tender.value) || 0;
+                            tender.setter((cur + splitRemainingToAssign).toFixed(2));
+                          }}
+                          className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                        >
+                          +{isBn ? 'বাকি' : 'Rest'}
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={tender.value}
+                      onChange={(e) => tender.setter(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full bg-white border border-stone-300 rounded-xl px-2.5 py-2 text-xs font-mono font-bold text-stone-900 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
 
@@ -4534,6 +5329,102 @@ export const BillingTab: React.FC<BillingTabProps> = ({
               >
                 {isBn ? 'বন্ধ করুন' : 'Close'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* HELD / PARKED BILLS QUEUE MODAL */}
+      {showHeldBillsModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl border border-stone-200 w-full max-w-md max-h-[85vh] overflow-hidden flex flex-col">
+            <div className="px-4 py-3.5 bg-stone-900 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <PauseCircle className="w-5 h-5 text-amber-400" />
+                <div>
+                  <h3 className="text-sm font-black">
+                    {isBn ? 'হোল্ড করা বিল তালিকা (Held Bills)' : 'Held / Parked Bills'}
+                  </h3>
+                  <p className="text-[11px] text-stone-400">
+                    {isBn
+                      ? 'ট্যাপ করে কাউন্টারে বিল পুনরায় চালু করুন'
+                      : 'Tap any parked bill to resume billing'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHeldBillsModal(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto flex-1 space-y-2.5">
+              {heldBills.length === 0 ? (
+                <div className="py-10 text-center space-y-2 text-stone-400">
+                  <PauseCircle className="w-9 h-9 mx-auto text-stone-300" />
+                  <p className="text-xs font-bold text-stone-600">
+                    {isBn ? 'কোনো বিল হোল্ড করা নেই' : 'No bills currently on hold'}
+                  </p>
+                </div>
+              ) : (
+                heldBills.map((h) => {
+                  const total = (h.items || []).reduce((s, it) => s + (Number(it.total) || 0), 0);
+                  return (
+                    <div
+                      key={h.id}
+                      className="p-3 rounded-2xl border border-stone-200 bg-stone-50/70 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          {h.holdCode && (
+                            <span className="font-mono text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                              {h.holdCode}
+                            </span>
+                          )}
+                          <span className="text-xs font-black text-stone-900 truncate">
+                            {h.customerName || (isBn ? 'কাস্টমার নাম নেই' : 'Walk-in Customer')}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-stone-500 font-mono flex items-center gap-2 flex-wrap mt-0.5">
+                          <span>{h.items.length} items</span>
+                          <span>•</span>
+                          <span className="font-bold text-stone-800">
+                            {sym || 'Rs.'}{total.toFixed(0)}
+                          </span>
+                          <span>•</span>
+                          <span>
+                            {new Date(h.createdAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleResumeHeldBill(h)}
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <PlayCircle className="w-3.5 h-3.5" />
+                          <span>{isBn ? 'চালু করুন' : 'Resume'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteHeldBill(h.id)}
+                          className="p-2 rounded-xl text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          title={isBn ? 'মুছুন' : 'Delete'}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

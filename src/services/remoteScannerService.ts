@@ -573,7 +573,7 @@ export class RemoteScannerConnection {
         if (this.destroyed) return;
         if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
         this.pollFallback();
-      }, 3000);
+      }, 750);
     }
   }
 
@@ -613,7 +613,7 @@ export class RemoteScannerConnection {
           }
         }
       }
-      this.lastPollSince = Date.now() - 2000;
+      this.lastPollSince = Date.now() - 120000;
     } catch {}
   }
 

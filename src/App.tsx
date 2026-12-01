@@ -15,6 +15,7 @@ import {
   PurchaseTrip,
   PurchaseExpenseItem,
   ProductStockItem,
+  ShiftRegisterSession,
 } from './types';
 import { storageService, AccountVaultData } from './services/storageService';
 import { thermalPrinterService } from './services/thermalPrinterService';
@@ -30,6 +31,10 @@ import { BarcodeTagStudioTab } from './components/BarcodeTagStudioTab';
 import { StaffManagementTab } from './components/StaffManagementTab';
 import { ProductStockModal } from './components/ProductStockModal';
 import { StockReportModal } from './components/StockReportModal';
+import { MonthlyReportModal } from './components/MonthlyReportModal';
+import { ShiftRegisterModal } from './components/ShiftRegisterModal';
+import { ReturnExchangeModal } from './components/ReturnExchangeModal';
+import { LoyaltyDirectoryModal } from './components/LoyaltyDirectoryModal';
 import { PrintReceiptModal } from './components/PrintReceiptModal';
 import { EditInvoiceModal } from './components/EditInvoiceModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -95,6 +100,15 @@ export default function App() {
   const [isProductStockOpen, setIsProductStockOpen] = useState(false);
   const [editingStockProduct, setEditingStockProduct] = useState<ProductStockItem | null>(null);
   const [isStockReportOpen, setIsStockReportOpen] = useState(false);
+  const [isMonthlyReportOpen, setIsMonthlyReportOpen] = useState(false);
+  const [monthlyReportInitialMonth, setMonthlyReportInitialMonth] = useState<string | undefined>(undefined);
+  const [isShiftRegisterOpen, setIsShiftRegisterOpen] = useState(false);
+  const [isReturnExchangeOpen, setIsReturnExchangeOpen] = useState(false);
+  const [returnTargetBillId, setReturnTargetBillId] = useState<string | undefined>(undefined);
+  const [isLoyaltyDirectoryOpen, setIsLoyaltyDirectoryOpen] = useState(false);
+  const [activeShiftSession, setActiveShiftSession] = useState<ShiftRegisterSession | null>(() =>
+    storageService.getActiveShift()
+  );
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [loginModalInitialTab, setLoginModalInitialTab] = useState<'login' | 'staff_login' | 'signup'>('login');
   const [onboardingInitialTab, setOnboardingInitialTab] = useState<'login' | 'staff_login' | 'signup'>('login');
@@ -358,6 +372,39 @@ export default function App() {
             const mergedProds = mergeStoreCatalog(localProducts, activeFbProducts, deletedProdIds);
             setProducts(mergedProds);
             storageService.saveProducts(mergedProds);
+          }
+        }).catch(() => {});
+
+        // Sync Loyalty Customers & Shift Sessions cleanly in background
+        firebaseService.fetchLoyaltyCustomers().then((remoteLoyalty) => {
+          if (remoteLoyalty && remoteLoyalty.length > 0) {
+            const localLoyalty = storageService.getLoyaltyCustomers();
+            const map = new Map<string, typeof localLoyalty[number]>();
+            for (const c of localLoyalty) map.set(c.id, c);
+            for (const c of remoteLoyalty) {
+              const prev = map.get(c.id);
+              if (!prev || (c.lastVisitAt || 0) >= (prev.lastVisitAt || 0)) {
+                map.set(c.id, c);
+              }
+            }
+            storageService.saveLoyaltyCustomers(Array.from(map.values()));
+          }
+        }).catch(() => {});
+
+        firebaseService.fetchShiftSessions().then((remoteShifts) => {
+          if (remoteShifts && remoteShifts.length > 0) {
+            const localShifts = storageService.getShiftSessions();
+            const map = new Map<string, ShiftRegisterSession>();
+            for (const s of localShifts) map.set(s.id, s);
+            for (const s of remoteShifts) {
+              const prev = map.get(s.id);
+              if (!prev || (s.closedAt || s.openedAt) >= (prev.closedAt || prev.openedAt)) {
+                map.set(s.id, s);
+              }
+            }
+            const merged = Array.from(map.values()).sort((a, b) => b.openedAt - a.openedAt);
+            storageService.saveShiftSessions(merged);
+            setActiveShiftSession(storageService.getActiveShift());
           }
         }).catch(() => {});
       }
@@ -637,7 +684,15 @@ export default function App() {
           if (b && !b.isDeleted && b.barcode) {
             const key = b.barcode.trim().toLowerCase();
             const prev = bcMap.get(key);
-            if (!prev || Number(b.price) > 0 || Number(b.updatedAt || 0) >= Number(prev.updatedAt || 0)) {
+            const prevUpdated = Number(prev?.updatedAt || 0);
+            const nextUpdated = Number(b.updatedAt || 0);
+            const prevPrice = Number(prev?.price || 0);
+            const nextPrice = Number(b.price || 0);
+            if (
+              !prev ||
+              (nextUpdated >= prevUpdated && (nextPrice > 0 || prevPrice <= 0)) ||
+              (prevPrice <= 0 && nextPrice > 0)
+            ) {
               bcMap.set(key, b);
             }
           }
@@ -1359,8 +1414,38 @@ export default function App() {
       }
     }
 
-    // 2. Automatically record Cashbook income & Customer Due balance (supports partial payments on Cash/UPI/Due)
-    if (bill.paymentMethod === 'cash' || bill.paymentMethod === 'upi' || bill.paymentMethod === 'card') {
+    // 2. Automatically record Cashbook income & Customer Due balance (supports partial & split payments)
+    if (bill.paymentMethod === 'split' && bill.paymentSplits && bill.paymentSplits.length > 0) {
+      for (const sp of bill.paymentSplits) {
+        if (sp.amount <= 0) continue;
+        if (sp.method === 'due') {
+          const partyName = (bill.customerName || '').trim() || `Invoice #${bill.invoiceNo}`;
+          storageService.addOrUpdateCustomerDue(
+            partyName,
+            sp.amount,
+            bill.customerPhone || '',
+            `Split Due on Bill #${bill.invoiceNo}`
+          );
+          const freshDues = storageService.getCustomerDues();
+          setCustomerDues(freshDues);
+          const savedDue = freshDues.find((d) => d.name.toLowerCase() === partyName.toLowerCase());
+          if (savedDue) {
+            firebaseService.syncCustomerDue(savedDue);
+          }
+        } else {
+          storageService.addCashEntry(
+            'Income',
+            sp.amount,
+            `POS SPLIT (${sp.method.toUpperCase()}) Sale #${bill.invoiceNo}`
+          );
+          const freshCash = storageService.getCashEntries();
+          setCashEntries(freshCash);
+          if (freshCash[0]) {
+            firebaseService.syncCashEntry(freshCash[0]);
+          }
+        }
+      }
+    } else if (bill.paymentMethod === 'cash' || bill.paymentMethod === 'upi' || bill.paymentMethod === 'card') {
       const dueAmt =
         bill.balance !== undefined
           ? Math.max(0, bill.balance)
@@ -1431,6 +1516,20 @@ export default function App() {
         if (freshCash[0]) {
           firebaseService.syncCashEntry(freshCash[0]);
         }
+      }
+    }
+
+    // 2B. Auto-award / redeem Customer Loyalty Points
+    if (!bill.isEstimate && !bill.isReturn && bill.customerPhone && settings.enableLoyaltyPoints !== false) {
+      const loyaltyRes = storageService.awardAndRedeemLoyaltyPoints(
+        bill.customerPhone,
+        bill.customerName,
+        bill.grandTotal,
+        bill.loyaltyPointsRedeemed || 0,
+        settings.loyaltyEarnPerAmount || 100
+      );
+      if (loyaltyRes.customer) {
+        firebaseService.syncLoyaltyCustomer(loyaltyRes.customer);
       }
     }
 
@@ -1634,6 +1733,120 @@ export default function App() {
     try {
       localStorage.removeItem('simple_pos_billing_cart_draft_v1');
     } catch {}
+  };
+
+  // Return / Size-Exchange & Credit Note Processor
+  const handleProcessReturnExchange = (payload: {
+    originalBill: BillInvoice;
+    returnedItems: BillItem[];
+    exchangeItems: BillItem[];
+    returnReason: string;
+    refundTotal: number;
+    exchangeTotal: number;
+    netSettlement: number;
+    settlementMethod: 'cash' | 'upi' | 'card';
+  }) => {
+    const now = new Date();
+    const day = String(now.getDate()).padStart(2, '0');
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const year = now.getFullYear();
+    const dateFormatted = `${day}-${month}-${year}`;
+    const timeFormatted = now.toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+
+    // 1. Auto-restore returned items to stock & deduct exchanged replacement stock
+    storageService.restoreStockForReturn(payload.returnedItems);
+    if (payload.exchangeItems.length > 0) {
+      storageService.deductStockForBill(payload.exchangeItems);
+    }
+    const freshProds = storageService.getProducts();
+    setProducts(freshProds);
+
+    for (const item of [...payload.returnedItems, ...payload.exchangeItems]) {
+      const matched = freshProds.find(
+        (p) =>
+          (item.productId && p.id === item.productId) ||
+          (item.barcode && p.barcode === item.barcode)
+      );
+      if (matched) firebaseService.syncProduct(matched);
+    }
+
+    // 2. Build Return / Exchange Credit Note BillInvoice
+    const nextNo = storageService.getNextInvoiceNumber();
+    const activeCashier = storageService.getActiveCashierName(userProfile, settings);
+    const refundGiven = payload.netSettlement < 0 ? Math.abs(payload.netSettlement) : 0;
+    const extraPaid = payload.netSettlement > 0 ? payload.netSettlement : 0;
+
+    const returnBill: BillInvoice = {
+      id: 'ret-' + Date.now(),
+      invoiceNo: nextNo,
+      date: dateFormatted,
+      time: timeFormatted,
+      timestamp: Date.now(),
+      customerName: payload.originalBill.customerName,
+      customerPhone: payload.originalBill.customerPhone,
+      cashierName: activeCashier,
+      cashierId: userProfile.operatorCode || 'OP-01',
+      counterName: settings.counterNumber?.trim() || 'COUNTER 01',
+      userId: userProfile?.ownerEmail || userProfile?.email || 'uddinfahad89@gmail.com',
+      storeId: userProfile?.storeId || userProfile?.shopId || 'classic-fashion',
+      items: payload.returnedItems,
+      exchangeItems: payload.exchangeItems.length > 0 ? payload.exchangeItems : undefined,
+      isReturn: true,
+      returnOfInvoiceId: payload.originalBill.id,
+      returnOfInvoiceNo: payload.originalBill.invoiceNo,
+      returnReason: payload.returnReason || undefined,
+      refundAmount: refundGiven > 0 ? refundGiven : undefined,
+      subtotal: payload.refundTotal,
+      discount: 0,
+      discountType: 'fixed',
+      grandTotal: extraPaid,
+      paymentMethod: payload.settlementMethod,
+      paymentStatus: 'PAID',
+      paidAmount: Math.abs(payload.netSettlement),
+      changeAmount: 0,
+      balance: 0,
+    };
+
+    storageService.saveBill(returnBill);
+    setBills(storageService.getBills());
+    setSettings(storageService.getSettings());
+    firebaseService.syncInvoice(returnBill);
+
+    // 3. Record Cashbook Expense (refund out) or Income (exchange difference in)
+    if (refundGiven > 0) {
+      storageService.addCashEntry(
+        'Expense',
+        refundGiven,
+        `POS Return Refund #${returnBill.invoiceNo} (Ref #${payload.originalBill.invoiceNo})`
+      );
+      const freshCash = storageService.getCashEntries();
+      setCashEntries(freshCash);
+      if (freshCash[0]) firebaseService.syncCashEntry(freshCash[0]);
+    } else if (extraPaid > 0) {
+      storageService.addCashEntry(
+        'Income',
+        extraPaid,
+        `POS Exchange Diff (${payload.settlementMethod.toUpperCase()}) #${returnBill.invoiceNo}`
+      );
+      const freshCash = storageService.getCashEntries();
+      setCashEntries(freshCash);
+      if (freshCash[0]) firebaseService.syncCashEntry(freshCash[0]);
+    }
+
+    setIsReturnExchangeOpen(false);
+    setReturnTargetBillId(undefined);
+    setReceiptBill(returnBill);
+    showToast(
+      language === 'bn'
+        ? `✓ রিটার্ন/এক্সচেঞ্জ স্লিপ #${returnBill.invoiceNo} সম্পন্ন ও স্টক আপডেট হয়েছে!`
+        : `✓ Return/Exchange #${returnBill.invoiceNo} processed & stock updated!`,
+      'success',
+      returnBill
+    );
   };
 
   const [isSyncingInvoices, setIsSyncingInvoices] = useState(false);
@@ -2684,11 +2897,25 @@ export default function App() {
         totalStockSaleValue={totalStockSaleValue}
         onOpenProductStock={() => setIsProductStockOpen(true)}
         onOpenStockReport={() => setIsStockReportOpen(true)}
+        onOpenMonthlyReport={
+          userProfile.role !== 'Staff' || Boolean(userProfile.permissions?.canViewProfit)
+            ? () => {
+                setMonthlyReportInitialMonth(undefined);
+                setIsMonthlyReportOpen(true);
+              }
+            : undefined
+        }
         networkStatus={networkStatus}
         onOpenDataSaver={() => setIsDataSaverOpen(true)}
         onOpenBluetoothHelp={() => setIsBluetoothHelpOpen(true)}
         onOpenSuperAdmin={() => setIsSuperAdminOpen(true)}
         onOpenRecycleBin={() => setIsRecycleBinOpen(true)}
+        onOpenShiftRegister={() => setIsShiftRegisterOpen(true)}
+        onOpenReturnExchange={() => {
+          setReturnTargetBillId(undefined);
+          setIsReturnExchangeOpen(true);
+        }}
+        onOpenLoyaltyDirectory={() => setIsLoyaltyDirectoryOpen(true)}
       />
 
       {/* Active Staff Mode Reassurance Bar */}
@@ -2803,6 +3030,13 @@ export default function App() {
                 }
               }
             }}
+            onOpenShiftRegister={() => setIsShiftRegisterOpen(true)}
+            onOpenReturnExchange={(b) => {
+              setReturnTargetBillId(b?.id);
+              setIsReturnExchangeOpen(true);
+            }}
+            onOpenLoyaltyDirectory={() => setIsLoyaltyDirectoryOpen(true)}
+            activeShift={activeShiftSession}
           />
         )}
 
@@ -2840,6 +3074,18 @@ export default function App() {
             onOpenRecycleBin={() => setIsRecycleBinOpen(true)}
             onSyncInvoices={handleManualSyncInvoices}
             isSyncing={isSyncingInvoices}
+            onOpenMonthlyReport={
+              userProfile.role !== 'Staff' || Boolean(userProfile.permissions?.canViewProfit)
+                ? (monthStr?: string) => {
+                    setMonthlyReportInitialMonth(monthStr);
+                    setIsMonthlyReportOpen(true);
+                  }
+                : undefined
+            }
+            onOpenReturnExchange={(bill) => {
+              setReturnTargetBillId(bill.id);
+              setIsReturnExchangeOpen(true);
+            }}
           />
         )}
 
@@ -2868,6 +3114,10 @@ export default function App() {
               onAddEntry={handleAddCashEntry}
               onDeleteEntry={handleDeleteCashEntry}
               onOpenStockReport={() => setIsStockReportOpen(true)}
+              onOpenMonthlyReport={(monthStr?: string) => {
+                setMonthlyReportInitialMonth(monthStr);
+                setIsMonthlyReportOpen(true);
+              }}
             />
           ))}
 
@@ -3229,6 +3479,85 @@ export default function App() {
         onOpenProductStock={(productToEdit) => {
           setEditingStockProduct(productToEdit || null);
           setIsProductStockOpen(true);
+        }}
+      />
+
+      {/* Monthly Business & Daybook Report Modal */}
+      <MonthlyReportModal
+        isOpen={isMonthlyReportOpen}
+        onClose={() => setIsMonthlyReportOpen(false)}
+        bills={bills}
+        entries={cashEntries}
+        purchaseTrips={purchaseTrips}
+        settings={settings}
+        language={language}
+        userProfile={userProfile}
+        initialMonth={monthlyReportInitialMonth}
+      />
+
+      {/* Cashier Shift & Cash Drawer Register Modal (Open / X-Report / Close Z-Report) */}
+      <ShiftRegisterModal
+        isOpen={isShiftRegisterOpen}
+        onClose={() => setIsShiftRegisterOpen(false)}
+        bills={bills}
+        settings={settings}
+        userProfile={userProfile}
+        language={language}
+        onShiftUpdated={(session) => {
+          setActiveShiftSession(storageService.getActiveShift());
+          firebaseService.syncShiftSession(session);
+        }}
+        onShowToast={showToast}
+      />
+
+      {/* Product Return / Size-Exchange & Credit Note Modal */}
+      <ReturnExchangeModal
+        isOpen={isReturnExchangeOpen}
+        onClose={() => {
+          setIsReturnExchangeOpen(false);
+          setReturnTargetBillId(undefined);
+        }}
+        bills={bills}
+        products={products}
+        settings={settings}
+        userProfile={userProfile}
+        language={language}
+        initialInvoiceId={returnTargetBillId}
+        onProcessReturnExchange={handleProcessReturnExchange}
+      />
+
+      {/* Customer Loyalty & Membership CRM Directory Modal */}
+      <LoyaltyDirectoryModal
+        isOpen={isLoyaltyDirectoryOpen}
+        onClose={() => setIsLoyaltyDirectoryOpen(false)}
+        settings={settings}
+        language={language}
+        onSelectCustomerForBill={(customer) => {
+          try {
+            const raw = localStorage.getItem('simple_pos_billing_cart_draft_v1');
+            const parsed = raw ? JSON.parse(raw) : {};
+            localStorage.setItem(
+              'simple_pos_billing_cart_draft_v1',
+              JSON.stringify({
+                ...parsed,
+                customerName: customer.name,
+                customerPhone: customer.phone,
+                updatedAt: Date.now(),
+              })
+            );
+          } catch {}
+          setActiveTab('billing');
+          window.dispatchEvent(
+            new CustomEvent('pos:select-customer', {
+              detail: { name: customer.name, phone: customer.phone },
+            })
+          );
+          showToast(
+            language === 'bn'
+              ? `✓ লয়্যালটি মেম্বার "${customer.name}" (${customer.points} pts) সিলেক্ট করা হয়েছে`
+              : `✓ Selected member "${customer.name}" (${customer.points} pts)`,
+            'success'
+          );
         }}
       />
 

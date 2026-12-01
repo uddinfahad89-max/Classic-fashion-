@@ -1194,9 +1194,99 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Receipt Footer Note (রসিদের নিচের কাস্টম বার্তা ও পরিবর্তন সেটিংস) */}
-          <div className="p-3.5 bg-amber-50/70 rounded-2xl border border-amber-200 space-y-2.5 shadow-2xs">
-            <div className="font-bold text-stone-900 text-xs flex items-center justify-between">
+          {/* Mall Counter, Low-Stock Alert & Loyalty Program */}
+          <div className="p-3.5 bg-indigo-50/60 border border-indigo-200 rounded-2xl space-y-3">
+            <div className="font-bold text-indigo-950 text-xs flex items-center justify-between">
+              <span>{isBn ? '🏬 মল কাউন্টার, স্টক সতর্কতা ও লয়্যালটি পয়েন্টস' : '🏬 Mall Counter, Stock Alert & Loyalty'}</span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                  {isBn ? 'কাউন্টার নম্বর (Counter ID)' : 'Counter Number'}
+                </label>
+                <input
+                  type="text"
+                  value={form.counterNumber || ''}
+                  onChange={(e) => setForm({ ...form, counterNumber: e.target.value.toUpperCase() })}
+                  placeholder="COUNTER 01"
+                  className="w-full border border-stone-200 bg-white px-2.5 py-2 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                  {isBn ? 'লো-স্টক সীমা (Low Stock Alert)' : 'Low Stock Threshold'}
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  value={form.lowStockThreshold ?? 5}
+                  onChange={(e) =>
+                    setForm({ ...form, lowStockThreshold: Math.max(1, parseInt(e.target.value, 10) || 5) })
+                  }
+                  className="w-full border border-stone-200 bg-white px-2.5 py-2 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+
+            <div className="pt-1 border-t border-indigo-200/70 space-y-2">
+              <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                <span className="font-bold text-stone-800 text-xs">
+                  {isBn ? 'কাস্টমার লয়্যালটি পয়েন্টস সিস্টেম চালু করুন' : 'Enable Customer Loyalty Points'}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={form.enableLoyaltyPoints !== false}
+                  onChange={(e) => setForm({ ...form, enableLoyaltyPoints: e.target.checked })}
+                  className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                />
+              </label>
+
+              {form.enableLoyaltyPoints !== false && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-stone-600 mb-1">
+                      {isBn ? 'প্রতি ১ পয়েন্ট (খরচ)' : '1 Pt Earned Per Spend'}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={form.loyaltyEarnPerAmount ?? 100}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          loyaltyEarnPerAmount: Math.max(1, parseFloat(e.target.value) || 100),
+                        })
+                      }
+                      className="w-full border border-stone-200 bg-white px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-stone-600 mb-1">
+                      {isBn ? '১ পয়েন্টের ছাড় মূল্য' : '1 Pt Redeem Value'}
+                    </label>
+                    <input
+                      type="number"
+                      min="0.1"
+                      step="any"
+                      value={form.loyaltyPointValue ?? 1}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          loyaltyPointValue: Math.max(0.1, parseFloat(e.target.value) || 1),
+                        })
+                      }
+                      className="w-full border border-stone-200 bg-white px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-2xl space-y-2">
+            <div className="font-bold text-amber-950 text-xs flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <FileText className="w-4 h-4 text-amber-600" />
                 <span>{isBn ? 'রসিদের ফুটার বার্তা (Receipt Footer Note)' : 'Receipt Footer Note'}</span>

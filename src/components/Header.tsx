@@ -41,6 +41,10 @@ import {
   Tablet,
   Pencil,
   BarChart3,
+  Calendar,
+  LockOpen,
+  ArrowLeftRight,
+  Award,
 } from 'lucide-react';
 import {
   ThermalPrinterSettings,
@@ -86,6 +90,7 @@ interface HeaderProps {
   totalStockSaleValue?: number;
   onOpenProductStock?: () => void;
   onOpenStockReport?: () => void;
+  onOpenMonthlyReport?: () => void;
   networkStatus?: NetworkStatusInfo;
   onOpenDataSaver?: () => void;
   onOpenBluetoothHelp?: () => void;
@@ -94,6 +99,9 @@ interface HeaderProps {
   onOpenRecycleBin?: () => void;
   onUpdateSettings?: (settings: ThermalPrinterSettings) => void;
   onUpdateCashierName?: (name: string) => void;
+  onOpenShiftRegister?: () => void;
+  onOpenReturnExchange?: () => void;
+  onOpenLoyaltyDirectory?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -125,6 +133,7 @@ export const Header: React.FC<HeaderProps> = ({
   totalStockSaleValue = 0,
   onOpenProductStock,
   onOpenStockReport,
+  onOpenMonthlyReport,
   networkStatus,
   onOpenDataSaver,
   onOpenBluetoothHelp,
@@ -132,6 +141,9 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSuperAdmin,
   onOpenRecycleBin,
   onUpdateCashierName,
+  onOpenShiftRegister,
+  onOpenReturnExchange,
+  onOpenLoyaltyDirectory,
 }) => {
   const isBn = language === 'bn';
   const isHi = language === 'hi';
@@ -812,6 +824,26 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 )}
 
+                {/* 1C. Monthly Business Report */}
+                {onOpenMonthlyReport && (
+                  <div className="p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsTopMoreMenuOpen(false);
+                        onOpenMonthlyReport();
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold text-teal-800 bg-teal-50/80 hover:bg-teal-100 flex items-center justify-between transition-colors cursor-pointer border border-teal-200/70"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Calendar className="w-4 h-4 text-teal-600 shrink-0" />
+                        <span>{isBn ? 'মাসিক রিপোর্ট (Monthly)' : 'Monthly Report'}</span>
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 text-teal-600" />
+                    </button>
+                  </div>
+                )}
+
                 {/* 2. Cloud Sync */}
                 {onManualSync && (
                   <div className="py-1">
@@ -1112,6 +1144,76 @@ export const Header: React.FC<HeaderProps> = ({
                       {(settings.hideCurrencySymbol || settings.currencySymbol === '₹' || !settings.currencySymbol ? 'Rs ' : `${settings.currencySymbol} `) +
                         Math.round(totalStockSaleValue).toLocaleString('en-IN')}
                     </span>
+                  </button>
+                )}
+
+                {/* 2D. Monthly Business Report */}
+                {onOpenMonthlyReport && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDrawerOpen(false);
+                      onOpenMonthlyReport();
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-between text-teal-800 bg-teal-50/70 hover:bg-teal-100/80 transition-colors cursor-pointer border border-teal-200/70"
+                  >
+                    <span className="flex items-center gap-3">
+                      <Calendar className="w-5 h-5 text-teal-600" />
+                      <span>{isBn ? 'মাসিক রিপোর্ট (Monthly Report)' : 'Monthly Report'}</span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-teal-600" />
+                  </button>
+                )}
+
+                {/* 2E. Mall Operations: Shift Register, Return/Exchange, Loyalty CRM */}
+                {onOpenShiftRegister && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDrawerOpen(false);
+                      onOpenShiftRegister();
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-between text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-3">
+                      <LockOpen className="w-5 h-5 text-emerald-600" />
+                      <span>{isBn ? 'ক্যাশ ড্রয়ার ও শিফট (Z-Report)' : 'Shift Drawer & Z-Report'}</span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-stone-400" />
+                  </button>
+                )}
+
+                {onOpenReturnExchange && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDrawerOpen(false);
+                      onOpenReturnExchange();
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-between text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-3">
+                      <ArrowLeftRight className="w-5 h-5 text-rose-600" />
+                      <span>{isBn ? 'রিটার্ন ও সাইজ এক্সচেঞ্জ' : 'Return & Exchange'}</span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-stone-400" />
+                  </button>
+                )}
+
+                {onOpenLoyaltyDirectory && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDrawerOpen(false);
+                      onOpenLoyaltyDirectory();
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-between text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-3">
+                      <Award className="w-5 h-5 text-indigo-600" />
+                      <span>{isBn ? 'কাস্টমার লয়্যালটি মেম্বারস' : 'Loyalty CRM Directory'}</span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-stone-400" />
                   </button>
                 )}
 

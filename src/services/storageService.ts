@@ -16,6 +16,10 @@ import {
   AttendanceRecord,
   StaffSalaryCalculation,
   SoftDeletedItem,
+  HeldBill,
+  ShiftRegisterSession,
+  LoyaltyCustomer,
+  LoyaltyTier,
 } from '../types';
 import { bengaliToEnglishDigits } from '../utils/barcodeUtils';
 
@@ -33,6 +37,9 @@ const STORAGE_KEYS = {
   STAFF: 'simple_pos_staff_members',
   ATTENDANCE: 'simple_pos_attendance_records',
   SYNCED_BARCODES: 'thermal_pos_synced_barcodes_v1',
+  HELD_BILLS: 'simple_pos_held_bills_v1',
+  SHIFTS: 'simple_pos_shift_sessions_v1',
+  LOYALTY_CUSTOMERS: 'simple_pos_loyalty_customers_v1',
 };
 
 export interface SyncedBarcodeEntry {
@@ -119,6 +126,11 @@ const DEFAULT_SETTINGS: ThermalPrinterSettings = {
   defaultGstRate: 5,
   defaultTaxType: 'intra',
   defaultIsGstInclusive: true,
+  counterNumber: 'COUNTER 01',
+  lowStockThreshold: 5,
+  enableLoyaltyPoints: true,
+  loyaltyEarnPerAmount: 100,
+  loyaltyPointValue: 1,
 };
 
 class StorageService {
@@ -2661,16 +2673,22 @@ class StorageService {
     return products[idx];
   }
 
-  deductStockForBill(items: { name: string; price: number; qty: number }[]): void {
+  deductStockForBill(
+    items: { name: string; price: number; qty: number; productId?: string; barcode?: string }[]
+  ): void {
     const products = this.getProducts();
     let changed = false;
     const now = Date.now();
 
     for (const item of items) {
       const cleanName = (item.name || '').trim();
-      if (!cleanName) continue;
+      const cleanBarcode = (item.barcode || '').trim().toLowerCase();
+      if (!cleanName && !item.productId && !cleanBarcode) continue;
       const idx = products.findIndex(
-        (p) => p.name.trim().toLowerCase() === cleanName.toLowerCase()
+        (p) =>
+          (item.productId && p.id === item.productId) ||
+          (cleanBarcode && (p.barcode || '').trim().toLowerCase() === cleanBarcode) ||
+          (cleanName && p.name.trim().toLowerCase() === cleanName.toLowerCase())
       );
       if (idx >= 0) {
         products[idx].stock = Math.max(0, (products[idx].stock || 0) - (item.qty || 1));
@@ -2684,6 +2702,40 @@ class StorageService {
     if (changed) {
       this.saveProducts(products);
     }
+  }
+
+  restoreStockForReturn(
+    items: { name: string; qty: number; productId?: string; barcode?: string }[]
+  ): ProductStockItem[] {
+    const products = this.getProducts();
+    const updatedProducts: ProductStockItem[] = [];
+    let changed = false;
+    const now = Date.now();
+
+    for (const item of items) {
+      const cleanName = (item.name || '').trim();
+      const cleanBarcode = (item.barcode || '').trim().toLowerCase();
+      const returnQty = Math.max(0, Number(item.qty) || 0);
+      if (returnQty <= 0) continue;
+
+      const idx = products.findIndex(
+        (p) =>
+          (item.productId && p.id === item.productId) ||
+          (cleanBarcode && (p.barcode || '').trim().toLowerCase() === cleanBarcode) ||
+          (cleanName && p.name.trim().toLowerCase() === cleanName.toLowerCase())
+      );
+      if (idx >= 0) {
+        products[idx].stock = Math.max(0, (products[idx].stock || 0) + returnQty);
+        products[idx].updatedAt = now;
+        updatedProducts.push(products[idx]);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.saveProducts(products);
+    }
+    return updatedProducts;
   }
 
   deleteProduct(productId: string): void {
@@ -2818,6 +2870,8 @@ class StorageService {
       user: this.getUserProfile(),
       language: this.getLanguage(),
       pairedPrinters: this.getPairedPrinters(),
+      loyaltyCustomers: this.getLoyaltyCustomers(),
+      shiftSessions: this.getShiftSessions(),
     };
     return JSON.stringify(backupData, null, 2);
   }
@@ -2865,6 +2919,12 @@ class StorageService {
       }
       if (data.pairedPrinters && Array.isArray(data.pairedPrinters)) {
         localStorage.setItem(STORAGE_KEYS.PAIRED_PRINTERS, JSON.stringify(data.pairedPrinters));
+      }
+      if (data.loyaltyCustomers && Array.isArray(data.loyaltyCustomers)) {
+        localStorage.setItem(STORAGE_KEYS.LOYALTY_CUSTOMERS, JSON.stringify(data.loyaltyCustomers));
+      }
+      if (data.shiftSessions && Array.isArray(data.shiftSessions)) {
+        localStorage.setItem(STORAGE_KEYS.SHIFTS, JSON.stringify(data.shiftSessions));
       }
       return true;
     } catch {
@@ -3371,6 +3431,281 @@ class StorageService {
       advanceDeduction,
       netPayableSalary,
     };
+  }
+
+  // ----------------------------------------------------
+  // HELD / PARKED BILLS (MALL COUNTER MULTI-CUSTOMER QUEUE)
+  // ----------------------------------------------------
+  getHeldBills(): HeldBill[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.HELD_BILLS);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  saveHeldBill(held: Omit<HeldBill, 'id' | 'holdCode' | 'createdAt'>): HeldBill {
+    const list = this.getHeldBills();
+    const nextNum = list.length + 1;
+    const item: HeldBill = {
+      ...held,
+      id: `hold-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      holdCode: `H-${String(nextNum).padStart(2, '0')}`,
+      createdAt: Date.now(),
+    };
+    const updated = [item, ...list];
+    try {
+      localStorage.setItem(STORAGE_KEYS.HELD_BILLS, JSON.stringify(updated));
+    } catch {}
+    return item;
+  }
+
+  deleteHeldBill(id: string): HeldBill[] {
+    const updated = this.getHeldBills().filter((h) => h.id !== id);
+    try {
+      localStorage.setItem(STORAGE_KEYS.HELD_BILLS, JSON.stringify(updated));
+    } catch {}
+    return updated;
+  }
+
+  // ----------------------------------------------------
+  // CASHIER SHIFT & REGISTER DRAWER SESSIONS (OPEN / X / Z-REPORT)
+  // ----------------------------------------------------
+  getShiftSessions(): ShiftRegisterSession[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.SHIFTS);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0))
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  saveShiftSessions(sessions: ShiftRegisterSession[]): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.SHIFTS, JSON.stringify(sessions.slice(0, 60)));
+    } catch {}
+  }
+
+  getActiveShift(): ShiftRegisterSession | null {
+    return this.getShiftSessions().find((s) => s.status === 'open') || null;
+  }
+
+  openShiftSession(
+    openingCash: number,
+    cashierName: string,
+    operatorCode: string,
+    counterName: string
+  ): ShiftRegisterSession {
+    const list = this.getShiftSessions();
+    const session: ShiftRegisterSession = {
+      id: `shift-${Date.now()}`,
+      counterName: counterName || 'COUNTER 01',
+      cashierName: cashierName || 'Counter Staff',
+      operatorCode: operatorCode || 'OP-01',
+      openedAt: Date.now(),
+      openingCash: Math.max(0, Number(openingCash) || 0),
+      status: 'open',
+    };
+    this.saveShiftSessions([session, ...list]);
+    return session;
+  }
+
+  closeShiftSession(
+    id: string,
+    actualCashCounted: number,
+    summary: {
+      totalBills: number;
+      cashSales: number;
+      upiSales: number;
+      cardSales: number;
+      dueSales: number;
+      returnsTotal: number;
+      expectedCashInDrawer: number;
+    },
+    notes?: string
+  ): ShiftRegisterSession | null {
+    const list = this.getShiftSessions();
+    const idx = list.findIndex((s) => s.id === id);
+    if (idx < 0) return null;
+    const variance = Math.round((actualCashCounted - summary.expectedCashInDrawer) * 100) / 100;
+    const closed: ShiftRegisterSession = {
+      ...list[idx],
+      status: 'closed',
+      closedAt: Date.now(),
+      totalBills: summary.totalBills,
+      cashSales: summary.cashSales,
+      upiSales: summary.upiSales,
+      cardSales: summary.cardSales,
+      dueSales: summary.dueSales,
+      returnsTotal: summary.returnsTotal,
+      expectedCashInDrawer: summary.expectedCashInDrawer,
+      actualCashCounted,
+      variance,
+      notes: notes?.trim() || undefined,
+    };
+    list[idx] = closed;
+    this.saveShiftSessions(list);
+    return closed;
+  }
+
+  // ----------------------------------------------------
+  // CUSTOMER LOYALTY & MEMBERSHIP POINTS (PHONE CRM)
+  // ----------------------------------------------------
+  calculateLoyaltyTier(totalSpent: number): LoyaltyTier {
+    if (totalSpent >= 50000) return 'Platinum';
+    if (totalSpent >= 15000) return 'Gold';
+    return 'Silver';
+  }
+
+  normalizeLoyaltyPhone(rawPhone: string): string {
+    const digits = bengaliToEnglishDigits(rawPhone || '').replace(/\D/g, '');
+    if (digits.length > 10) return digits.slice(-10);
+    return digits;
+  }
+
+  getLoyaltyCustomers(): LoyaltyCustomer[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.LOYALTY_CUSTOMERS);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.sort((a, b) => (b.lastVisitAt || 0) - (a.lastVisitAt || 0))
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  saveLoyaltyCustomers(customers: LoyaltyCustomer[]): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.LOYALTY_CUSTOMERS, JSON.stringify(customers));
+    } catch {}
+  }
+
+  getLoyaltyByPhone(phone: string): LoyaltyCustomer | null {
+    const clean = this.normalizeLoyaltyPhone(phone);
+    if (clean.length < 6) return null;
+    return (
+      this.getLoyaltyCustomers().find(
+        (c) => this.normalizeLoyaltyPhone(c.phone) === clean
+      ) || null
+    );
+  }
+
+  upsertLoyaltyCustomer(data: {
+    phone: string;
+    name?: string;
+    points?: number;
+    totalSpent?: number;
+    visitsCount?: number;
+  }): LoyaltyCustomer | null {
+    const cleanPhone = this.normalizeLoyaltyPhone(data.phone);
+    if (cleanPhone.length < 6) return null;
+    const list = this.getLoyaltyCustomers();
+    const idx = list.findIndex((c) => this.normalizeLoyaltyPhone(c.phone) === cleanPhone);
+    const now = Date.now();
+    if (idx >= 0) {
+      const totalSpent = data.totalSpent !== undefined ? data.totalSpent : list[idx].totalSpent;
+      list[idx] = {
+        ...list[idx],
+        name: data.name?.trim() || list[idx].name,
+        points: data.points !== undefined ? Math.max(0, data.points) : list[idx].points,
+        totalSpent,
+        visitsCount: data.visitsCount !== undefined ? data.visitsCount : list[idx].visitsCount,
+        tier: this.calculateLoyaltyTier(totalSpent),
+        lastVisitAt: now,
+      };
+      this.saveLoyaltyCustomers(list);
+      return list[idx];
+    } else {
+      const totalSpent = Math.max(0, data.totalSpent || 0);
+      const created: LoyaltyCustomer = {
+        id: `loy-${cleanPhone}`,
+        name: data.name?.trim() || `Customer ${cleanPhone.slice(-4)}`,
+        phone: cleanPhone,
+        points: Math.max(0, data.points || 0),
+        totalSpent,
+        visitsCount: data.visitsCount || 0,
+        tier: this.calculateLoyaltyTier(totalSpent),
+        lastVisitAt: now,
+        createdAt: now,
+      };
+      this.saveLoyaltyCustomers([created, ...list]);
+      return created;
+    }
+  }
+
+  awardAndRedeemLoyaltyPoints(
+    phone: string,
+    name: string | undefined,
+    spentAmount: number,
+    pointsRedeemed: number = 0,
+    earnRatePerPoint: number = 100
+  ): { customer: LoyaltyCustomer | null; earned: number; newBalance: number } {
+    const cleanPhone = this.normalizeLoyaltyPhone(phone);
+    if (cleanPhone.length < 6) return { customer: null, earned: 0, newBalance: 0 };
+
+    const settings = this.getSettings();
+    const rate = Math.max(1, earnRatePerPoint || settings.loyaltyEarnPerAmount || 100);
+    const earned = settings.enableLoyaltyPoints === false ? 0 : Math.floor(Math.max(0, spentAmount) / rate);
+
+    const list = this.getLoyaltyCustomers();
+    const idx = list.findIndex((c) => this.normalizeLoyaltyPhone(c.phone) === cleanPhone);
+    const now = Date.now();
+
+    if (idx >= 0) {
+      const prev = list[idx];
+      const nextPoints = Math.max(0, prev.points - Math.max(0, pointsRedeemed) + earned);
+      const nextSpent = Math.max(0, prev.totalSpent + Math.max(0, spentAmount));
+      const updated: LoyaltyCustomer = {
+        ...prev,
+        name: name?.trim() || prev.name,
+        points: nextPoints,
+        totalSpent: nextSpent,
+        visitsCount: (prev.visitsCount || 0) + 1,
+        tier: this.calculateLoyaltyTier(nextSpent),
+        lastVisitAt: now,
+      };
+      list[idx] = updated;
+      this.saveLoyaltyCustomers(list);
+      return { customer: updated, earned, newBalance: nextPoints };
+    } else {
+      const created: LoyaltyCustomer = {
+        id: `loy-${cleanPhone}`,
+        name: name?.trim() || `Customer ${cleanPhone.slice(-4)}`,
+        phone: cleanPhone,
+        points: Math.max(0, earned),
+        totalSpent: Math.max(0, spentAmount),
+        visitsCount: 1,
+        tier: this.calculateLoyaltyTier(Math.max(0, spentAmount)),
+        lastVisitAt: now,
+        createdAt: now,
+      };
+      this.saveLoyaltyCustomers([created, ...list]);
+      return { customer: created, earned, newBalance: created.points };
+    }
+  }
+
+  adjustLoyaltyPoints(id: string, deltaPoints: number): LoyaltyCustomer | null {
+    const list = this.getLoyaltyCustomers();
+    const idx = list.findIndex((c) => c.id === id);
+    if (idx < 0) return null;
+    list[idx] = {
+      ...list[idx],
+      points: Math.max(0, list[idx].points + deltaPoints),
+      lastVisitAt: Date.now(),
+    };
+    this.saveLoyaltyCustomers(list);
+    return list[idx];
   }
 }
 

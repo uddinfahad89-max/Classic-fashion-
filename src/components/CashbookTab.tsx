@@ -18,6 +18,7 @@ import {
   Banknote,
   Smartphone,
   Clock,
+  ChevronLeft,
   ChevronRight,
   Tag,
   BarChart3,
@@ -43,10 +44,24 @@ interface CashbookTabProps {
   onAddEntry: (type: CashEntryType, amount: number, note: string) => void;
   onDeleteEntry: (id: string) => void;
   onOpenStockReport?: () => void;
+  onOpenMonthlyReport?: (monthStr?: string) => void;
   language?: Language;
 }
 
-type DaybookDateFilter = 'today' | 'yesterday' | 'week' | 'all' | 'custom';
+type DaybookDateFilter = 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom';
+
+const getCurrentMonthCode = (): string => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+};
+
+const shiftMonthCode = (monthCode: string, delta: number): string => {
+  const [yStr, mStr] = monthCode.split('-');
+  const y = Number(yStr) || new Date().getFullYear();
+  const m = Number(mStr) || new Date().getMonth() + 1;
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
 
 export const CashbookTab: React.FC<CashbookTabProps> = ({
   entries,
@@ -56,6 +71,7 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
   onAddEntry,
   onDeleteEntry,
   onOpenStockReport,
+  onOpenMonthlyReport,
   language = 'en',
 }) => {
   const t = translations[language];
@@ -77,6 +93,7 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
 
   // Filters
   const [dateFilter, setDateFilter] = useState<DaybookDateFilter>('today');
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthCode());
   const [customDate, setCustomDate] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'Income' | 'Expense'>('all');
@@ -99,6 +116,48 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
     );
   };
 
+  const isSameMonthCode = (timestamp: number, monthCode: string) => {
+    const [yStr, mStr] = monthCode.split('-');
+    const year = Number(yStr);
+    const month = Number(mStr) - 1;
+    const d = new Date(timestamp);
+    return d.getFullYear() === year && d.getMonth() === month;
+  };
+
+  // Monthly Quick Summary for the Monthly Report card
+  const monthlySummary = useMemo(() => {
+    let salesIn = 0;
+    let billsCount = 0;
+    for (const b of bills) {
+      if (b.paymentMethod === 'due') continue;
+      if (isSameMonthCode(b.timestamp, selectedMonth)) {
+        salesIn += b.grandTotal;
+        billsCount += 1;
+      }
+    }
+    let manualIn = 0;
+    let cashOut = 0;
+    for (const e of entries) {
+      if (e.note?.startsWith('POS ')) continue;
+      if (!isSameMonthCode(e.timestamp, selectedMonth)) continue;
+      if (e.type === 'Income') manualIn += e.amount;
+      else cashOut += e.amount;
+    }
+    const [yStr, mStr] = selectedMonth.split('-');
+    const label = new Date(Number(yStr), Number(mStr) - 1, 1).toLocaleDateString(
+      isBn ? 'bn-BD' : 'en-US',
+      { month: 'short', year: 'numeric' }
+    );
+    const totalIn = salesIn + manualIn;
+    return {
+      label,
+      billsCount,
+      totalIn,
+      cashOut,
+      netCash: totalIn - cashOut,
+    };
+  }, [bills, entries, selectedMonth, isBn]);
+
   // 1. Filtered Bills based on date filter
   const filteredBills = useMemo(() => {
     return bills.filter((b) => {
@@ -114,6 +173,8 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
       } else if (dateFilter === 'week') {
         const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
         return b.timestamp >= sevenDaysAgo;
+      } else if (dateFilter === 'month') {
+        return isSameMonthCode(b.timestamp, selectedMonth);
       } else if (dateFilter === 'custom' && customDate) {
         const [year, month, day] = customDate.split('-').map(Number);
         const target = new Date(year, month - 1, day);
@@ -121,7 +182,7 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
       }
       return true; // 'all'
     });
-  }, [bills, dateFilter, customDate]);
+  }, [bills, dateFilter, selectedMonth, customDate]);
 
   // 2. Filtered Manual Cash Entries based on date filter
   const filteredEntries = useMemo(() => {
@@ -137,6 +198,8 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
       } else if (dateFilter === 'week') {
         const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
         return e.timestamp >= sevenDaysAgo;
+      } else if (dateFilter === 'month') {
+        return isSameMonthCode(e.timestamp, selectedMonth);
       } else if (dateFilter === 'custom' && customDate) {
         const [year, month, day] = customDate.split('-').map(Number);
         const target = new Date(year, month - 1, day);
@@ -144,7 +207,7 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
       }
       return true;
     });
-  }, [entries, dateFilter, customDate]);
+  }, [entries, dateFilter, selectedMonth, customDate]);
 
   // Calculations for the selected period
   const totalBilledSales = useMemo(() => {
@@ -184,12 +247,26 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
     rawEntry?: CashEntry;
   }
 
+  const showDateInTime = dateFilter === 'week' || dateFilter === 'month' || dateFilter === 'all';
+
+  const formatEntryTime = (timestamp: number) => {
+    const d = new Date(timestamp);
+    if (showDateInTime) {
+      return d.toLocaleString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  };
+
   const timelineItems: TimelineItem[] = useMemo(() => {
     const list: TimelineItem[] = [];
 
     // Add bills as income items
     filteredBills.forEach((b) => {
-      const d = new Date(b.timestamp);
       list.push({
         id: 'bill-' + b.id,
         type: 'Income',
@@ -199,7 +276,7 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
         tag: b.paymentMethod.toUpperCase(),
         amount: b.grandTotal,
         timestamp: b.timestamp,
-        timeFormatted: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timeFormatted: formatEntryTime(b.timestamp),
         isBill: true,
         rawBill: b,
       });
@@ -207,7 +284,6 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
 
     // Add manual cash entries
     filteredEntries.forEach((e) => {
-      const d = new Date(e.timestamp);
       // detect if note contains payment tag like [UPI], [Card]
       let tag = 'CASH';
       let cleanNote = e.note || '';
@@ -237,7 +313,7 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
         tag,
         amount: e.amount,
         timestamp: e.timestamp,
-        timeFormatted: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timeFormatted: formatEntryTime(e.timestamp),
         isBill: false,
         rawEntry: e,
       });
@@ -257,7 +333,7 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
         item.amount.toString().includes(q)
       );
     });
-  }, [filteredBills, filteredEntries, categoryFilter, searchTerm, isBn]);
+  }, [filteredBills, filteredEntries, categoryFilter, searchTerm, isBn, showDateInTime]);
 
   return (
     <div className="w-full max-w-5xl lg:max-w-6xl xl:max-w-7xl mx-auto px-3 sm:px-4 py-3 sm:py-5 space-y-3.5 pb-28">
@@ -313,92 +389,186 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
         </div>
 
         {/* Date Filter Bar */}
-        <div className="bg-stone-50/80 px-3 py-2 border-t border-stone-200/80 flex items-center justify-between gap-1 overflow-x-auto">
-          <div className="flex items-center gap-1">
-            {(['today', 'yesterday', 'week', 'all', 'custom'] as DaybookDateFilter[]).map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => setDateFilter(f)}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer capitalize ${
-                  dateFilter === f
-                    ? 'bg-blue-600 text-white shadow-2xs'
-                    : 'text-stone-600 hover:bg-stone-200/60'
-                }`}
-              >
-                {f === 'today'
-                  ? isBn
-                    ? 'আজ'
-                    : 'Today'
-                  : f === 'yesterday'
-                  ? isBn
-                    ? 'গতকাল'
-                    : 'Yesterday'
-                  : f === 'week'
-                  ? isBn
-                    ? '৭ দিন'
-                    : 'Week'
-                  : f === 'all'
-                  ? isBn
-                    ? 'সব'
-                    : 'All'
-                  : isBn
-                  ? 'তারিখ'
-                  : 'Custom'}
-              </button>
-            ))}
+        <div className="bg-stone-50/80 px-3 py-2 border-t border-stone-200/80 space-y-2">
+          <div className="flex items-center justify-between gap-1 overflow-x-auto">
+            <div className="flex items-center gap-1 shrink-0">
+              {(['today', 'yesterday', 'week', 'month', 'all', 'custom'] as DaybookDateFilter[]).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setDateFilter(f)}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer capitalize shrink-0 ${
+                    dateFilter === f
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-stone-600 hover:bg-stone-200/60'
+                  }`}
+                >
+                  {f === 'today'
+                    ? isBn
+                      ? 'আজ'
+                      : 'Today'
+                    : f === 'yesterday'
+                    ? isBn
+                      ? 'গতকাল'
+                      : 'Yesterday'
+                    : f === 'week'
+                    ? isBn
+                      ? '৭ দিন'
+                      : 'Week'
+                    : f === 'month'
+                    ? isBn
+                      ? 'মাসিক'
+                      : 'Month'
+                    : f === 'all'
+                    ? isBn
+                      ? 'সব'
+                      : 'All'
+                    : isBn
+                    ? 'তারিখ'
+                    : 'Custom'}
+                </button>
+              ))}
+            </div>
+
+            {dateFilter === 'custom' && (
+              <input
+                type="date"
+                value={customDate}
+                onChange={(e) => setCustomDate(e.target.value)}
+                className="text-xs bg-white border border-stone-200 rounded-lg px-2 py-0.5 font-mono shrink-0"
+              />
+            )}
           </div>
 
-          {dateFilter === 'custom' && (
-            <input
-              type="date"
-              value={customDate}
-              onChange={(e) => setCustomDate(e.target.value)}
-              className="text-xs bg-white border border-stone-200 rounded-lg px-2 py-0.5 font-mono"
-            />
+          {dateFilter === 'month' && (
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-stone-200/70 flex-wrap">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth((m) => shiftMonthCode(m, -1))}
+                  className="w-7 h-7 rounded-lg bg-white border border-stone-200 hover:bg-stone-100 flex items-center justify-center text-stone-700 cursor-pointer"
+                  title={isBn ? 'আগের মাস' : 'Previous Month'}
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="month"
+                  value={selectedMonth}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedMonth(e.target.value);
+                  }}
+                  className="text-xs bg-white border border-stone-200 rounded-lg px-2 py-1 font-mono font-bold text-stone-800 cursor-pointer"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth((m) => shiftMonthCode(m, 1))}
+                  className="w-7 h-7 rounded-lg bg-white border border-stone-200 hover:bg-stone-100 flex items-center justify-center text-stone-700 cursor-pointer"
+                  title={isBn ? 'পরের মাস' : 'Next Month'}
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {onOpenMonthlyReport && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMonthlyReport(selectedMonth)}
+                  className="px-3 py-1 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-2xs transition-colors"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'মাসিক রিপোর্ট দেখুন' : 'Full Monthly Report'}</span>
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
 
-      {/* 1B. CURRENT STOCK VALUATION QUICK REPORT CARD */}
-      {onOpenStockReport && (
-        <button
-          type="button"
-          onClick={onOpenStockReport}
-          className="w-full text-left bg-gradient-to-r from-indigo-600 via-blue-600 to-emerald-600 hover:brightness-105 text-white rounded-2xl p-3 sm:p-3.5 shadow-sm flex items-center justify-between gap-3 cursor-pointer transition-all"
+      {/* 1B. QUICK REPORT CARDS (STOCK VALUATION + MONTHLY BUSINESS REPORT) */}
+      {(onOpenStockReport || onOpenMonthlyReport) && (
+        <div
+          className={`grid gap-2.5 ${
+            onOpenStockReport && onOpenMonthlyReport ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
+          }`}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0 border border-white/20">
-              <BarChart3 className="w-5 h-5 text-white" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[11px] font-bold text-blue-100 uppercase tracking-wide truncate">
-                {isBn ? 'বর্তমান স্টকে মোট মাল (Stock Valuation)' : 'Current Stock Valuation'}
+          {onOpenStockReport && (
+            <button
+              type="button"
+              onClick={onOpenStockReport}
+              className="w-full text-left bg-gradient-to-r from-indigo-600 via-blue-600 to-emerald-600 hover:brightness-105 text-white rounded-2xl p-3 sm:p-3.5 shadow-sm flex items-center justify-between gap-3 cursor-pointer transition-all"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0 border border-white/20">
+                  <BarChart3 className="w-5 h-5 text-white" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-blue-100 uppercase tracking-wide truncate">
+                    {isBn ? 'বর্তমান স্টকে মোট মাল (Stock Valuation)' : 'Current Stock Valuation'}
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                    <span className="text-xs sm:text-sm font-black font-mono text-emerald-100 bg-white/15 px-2 py-0.5 rounded-lg">
+                      {isBn ? 'Purchase:' : 'Purchase:'}{' '}
+                      {settings.hideCurrencySymbol || settings.currencySymbol === '₹' || !settings.currencySymbol ? 'Rs ' : `${settings.currencySymbol} `}
+                      {Math.round(stockValuation.costVal).toLocaleString('en-IN')}
+                    </span>
+                    <span className="text-sm sm:text-base font-black font-mono">
+                      {isBn ? 'Selling:' : 'Selling:'}{' '}
+                      {settings.hideCurrencySymbol || settings.currencySymbol === '₹' || !settings.currencySymbol ? 'Rs ' : `${settings.currencySymbol} `}
+                      {Math.round(stockValuation.saleVal).toLocaleString('en-IN')}
+                    </span>
+                    <span className="text-[11px] text-blue-100 flex items-center gap-1">
+                      <Package className="w-3 h-3" />
+                      {stockValuation.units} {isBn ? 'পিস' : 'Pcs'}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div className="flex items-center gap-2.5 flex-wrap mt-0.5">
-                <span className="text-xs sm:text-sm font-black font-mono text-emerald-100 bg-white/15 px-2 py-0.5 rounded-lg">
-                  {isBn ? 'Purchase:' : 'Purchase:'}{' '}
-                  {settings.hideCurrencySymbol || settings.currencySymbol === '₹' || !settings.currencySymbol ? 'Rs ' : `${settings.currencySymbol} `}
-                  {Math.round(stockValuation.costVal).toLocaleString('en-IN')}
-                </span>
-                <span className="text-sm sm:text-base font-black font-mono">
-                  {isBn ? 'Selling:' : 'Selling:'}{' '}
-                  {settings.hideCurrencySymbol || settings.currencySymbol === '₹' || !settings.currencySymbol ? 'Rs ' : `${settings.currencySymbol} `}
-                  {Math.round(stockValuation.saleVal).toLocaleString('en-IN')}
-                </span>
-                <span className="text-[11px] text-blue-100 flex items-center gap-1">
-                  <Package className="w-3 h-3" />
-                  {stockValuation.units} {isBn ? 'পিস' : 'Pcs'}
-                </span>
-              </div>
-            </div>
-          </div>
 
-          <span className="shrink-0 px-3 py-1.5 rounded-xl bg-white text-indigo-700 text-xs font-black flex items-center gap-1 shadow-xs">
-            <span>{isBn ? 'রিপোর্ট দেখুন' : 'View Report'}</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </span>
-        </button>
+              <span className="shrink-0 px-3 py-1.5 rounded-xl bg-white text-indigo-700 text-xs font-black flex items-center gap-1 shadow-xs">
+                <span>{isBn ? 'রিপোর্ট দেখুন' : 'View Report'}</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </span>
+            </button>
+          )}
+
+          {onOpenMonthlyReport && (
+            <button
+              type="button"
+              onClick={() => onOpenMonthlyReport(selectedMonth)}
+              className="w-full text-left bg-gradient-to-r from-slate-800 via-indigo-900 to-teal-700 hover:brightness-110 text-white rounded-2xl p-3 sm:p-3.5 shadow-sm flex items-center justify-between gap-3 cursor-pointer transition-all"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0 border border-white/20">
+                  <Calendar className="w-5 h-5 text-white" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-teal-100 uppercase tracking-wide truncate">
+                    {isBn
+                      ? `মাসিক রিপোর্ট (${monthlySummary.label})`
+                      : `Monthly Report (${monthlySummary.label})`}
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                    <span className="text-xs sm:text-sm font-black font-mono text-emerald-200 bg-white/15 px-2 py-0.5 rounded-lg">
+                      In: +{sym}{Math.round(monthlySummary.totalIn).toLocaleString('en-IN')}
+                    </span>
+                    <span className="text-xs sm:text-sm font-black font-mono text-rose-200">
+                      Out: -{sym}{Math.round(monthlySummary.cashOut).toLocaleString('en-IN')}
+                    </span>
+                    <span className="text-[11px] text-slate-200 font-mono">
+                      ({monthlySummary.billsCount} {isBn ? 'বিল' : 'bills'})
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <span className="shrink-0 px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-black flex items-center gap-1 shadow-xs">
+                <span>{isBn ? 'মাসিক রিপোর্ট' : 'Monthly Report'}</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </span>
+            </button>
+          )}
+        </div>
       )}
 
       {/* 2. SEARCH & CATEGORY CHIPS */}

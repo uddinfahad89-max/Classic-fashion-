@@ -308,10 +308,15 @@ export const RemoteScannerModal: React.FC<RemoteScannerModalProps> = ({
 
       const now = Date.now();
       if (!bypassCooldown) {
-        if (now - lastGlobalScanTimeRef.current < 900) return;
+        if (
+          lastScannedRef.current.code !== cleanCode &&
+          now - lastGlobalScanTimeRef.current < 250
+        ) {
+          return;
+        }
         if (
           lastScannedRef.current.code === cleanCode &&
-          now - lastScannedRef.current.time < 2200
+          now - lastScannedRef.current.time < 1800
         ) {
           return;
         }
@@ -422,15 +427,16 @@ export const RemoteScannerModal: React.FC<RemoteScannerModalProps> = ({
             Html5QrcodeSupportedFormats.QR_CODE,
           ];
 
+          const hasNativeDetector = Boolean((window as any).BarcodeDetector);
           const qr = new Html5Qrcode(scannerRegionId, {
             formatsToSupport,
             verbose: false,
-            useBarCodeDetectorIfSupported: true,
+            useBarCodeDetectorIfSupported: !hasNativeDetector,
           });
           html5QrCodeRef.current = qr;
 
           const config = {
-            fps: 20,
+            fps: hasNativeDetector ? 12 : 18,
             qrbox: (viewfinderWidth: number, viewfinderHeight: number) => ({
               width: Math.max(210, Math.floor(viewfinderWidth * 0.9)),
               height: Math.max(100, Math.floor(viewfinderHeight * 0.56)),

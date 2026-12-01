@@ -826,6 +826,90 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
     autoSaveToProduct(cfg.barcodeValue || '', cfg, true);
   };
 
+  // Resolve exact barcode string that actually prints on the sticker (matching EAN-13 checksum when applicable)
+  const getEffectiveSyncedBarcode = (
+    rawVal?: string,
+    typeOverride?: 'CODE128' | 'EAN13' | 'QR'
+  ): string => {
+    const clean = bengaliToEnglishDigits(rawVal ?? labelConfig.barcodeValue ?? '').trim();
+    if (!clean) return '';
+    const activeType = typeOverride || labelConfig.barcodeType;
+    if (activeType === 'QR') return clean;
+    const numericOnly = clean.replace(/\D/g, '');
+    if (activeType === 'EAN13' || numericOnly.length === 12 || numericOnly.length === 13) {
+      return makeValidEan13(numericOnly);
+    }
+    return sanitizeCode128(clean);
+  };
+
+  // Lightweight barcode registry sync for Billing scanning ONLY (does NOT add/create items in Inventory/Stock)
+  const syncBarcodeForBillingOnly = (
+    barcodeVal?: string,
+    currentConfig?: BarcodeLabelConfig
+  ) => {
+    const cfg = currentConfig || labelConfig;
+    const rawBarcode = bengaliToEnglishDigits(barcodeVal || cfg.barcodeValue || '').trim();
+    if (!rawBarcode) return;
+    const effectiveBarcode = getEffectiveSyncedBarcode(rawBarcode, cfg.barcodeType);
+    const price =
+      cfg.salePrice !== undefined && cfg.salePrice !== null && Number(cfg.salePrice) > 0
+        ? Number(cfg.salePrice)
+        : Number(cfg.mrp) || 0;
+    const cost =
+      cfg.purchasePrice !== undefined && cfg.purchasePrice !== null && !isNaN(Number(cfg.purchasePrice))
+        ? Number(cfg.purchasePrice)
+        : 0;
+    const name = (cfg.itemName || '').trim();
+    const fullName = cfg.sizeOrVariant && name ? `${name} (${cfg.sizeOrVariant})` : name;
+
+    const codesToSync =
+      effectiveBarcode && effectiveBarcode !== rawBarcode
+        ? [effectiveBarcode, rawBarcode]
+        : [effectiveBarcode || rawBarcode];
+
+    for (const code of codesToSync) {
+      const bcEntry = {
+        id: `bc_${code.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+        barcode: code,
+        productName: fullName || '',
+        productId: activeProductId || '',
+        price,
+        purchasePrice: cost,
+        unit: 'Pcs',
+      };
+      storageService.upsertSyncedBarcode(bcEntry);
+      firebaseService.syncBarcode(bcEntry);
+    }
+  };
+
+  // Auto-sync barcode + price for instant Billing lookup whenever user sets a price (> 0) — NEVER touches Inventory/Stock
+  useEffect(() => {
+    if (justResetPricesRef.current) return;
+    const cleanCode = bengaliToEnglishDigits(labelConfig.barcodeValue || '').trim();
+    const activePrice =
+      labelConfig.salePrice !== undefined &&
+      labelConfig.salePrice !== null &&
+      Number(labelConfig.salePrice) > 0
+        ? Number(labelConfig.salePrice)
+        : Number(labelConfig.mrp) || 0;
+    if (!cleanCode || activePrice <= 0) return;
+
+    const timer = window.setTimeout(() => {
+      if (justResetPricesRef.current) return;
+      syncBarcodeForBillingOnly(cleanCode, labelConfig);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [
+    labelConfig.barcodeValue,
+    labelConfig.barcodeType,
+    labelConfig.salePrice,
+    labelConfig.mrp,
+    labelConfig.purchasePrice,
+    labelConfig.itemName,
+    labelConfig.sizeOrVariant,
+    activeProductId,
+  ]);
+
   // Auto-generate SKU / Barcode with cost encoded - supports EAN-13, Code 128, and QR
   const handleGenerateBarcode = (forceType?: 'CODE128' | 'EAN13' | 'QR') => {
     const targetType = forceType || labelConfig.barcodeType;
@@ -857,30 +941,17 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
       barcodeType: targetType,
       barcodeValue: newCode,
     }));
-    if (labelConfig.itemName?.trim() || activeProductId) {
-      autoSaveToProduct(newCode, { ...labelConfig, barcodeType: targetType, barcodeValue: newCode }, true);
-    } else {
-      const effectivePrice =
-        labelConfig.salePrice !== undefined && labelConfig.salePrice !== null && Number(labelConfig.salePrice) > 0
-          ? Number(labelConfig.salePrice)
-          : Number(labelConfig.mrp) || 0;
-      if (newCode) {
-        firebaseService.syncBarcode({
-          id: `bc_${newCode.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
-          barcode: newCode,
-          productName: '',
-          price: effectivePrice,
-          purchasePrice: Number(labelConfig.purchasePrice) || 0,
-          unit: 'Pcs',
-        });
-      }
-      onShowToast(
-        isBn
-          ? `নতুন ${targetType === 'EAN13' ? 'রিটেল EAN-13' : targetType === 'QR' ? 'QR কোড' : 'Code 128'} বারকোড তৈরি হয়েছে (বিলিং অ্যাপ উপযোগী)!`
-          : `New ${targetType} barcode generated (billing app ready)!`,
-        'info'
-      );
-    }
+    syncBarcodeForBillingOnly(newCode, {
+      ...labelConfig,
+      barcodeType: targetType,
+      barcodeValue: newCode,
+    });
+    onShowToast(
+      isBn
+        ? `নতুন ${targetType === 'EAN13' ? 'রিটেল EAN-13' : targetType === 'QR' ? 'QR কোড' : 'Code 128'} বারকোড তৈরি হয়েছে!`
+        : `New ${targetType} barcode generated!`,
+      'info'
+    );
   };
 
   // Render Barcode PNG image via Canvas or QR Code whenever barcodeValue changes or design changes
@@ -1409,7 +1480,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
   const handleDownloadImage = async () => {
     if (!labelPreviewRef.current) return;
     if (labelConfig.barcodeValue?.trim()) {
-      autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
+      syncBarcodeForBillingOnly(labelConfig.barcodeValue, labelConfig);
     }
     setIsGeneratingImg(true);
     try {
@@ -1435,7 +1506,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
   const handleDownloadPdfSheet = async () => {
     if (!labelPreviewRef.current) return;
     if (labelConfig.barcodeValue?.trim()) {
-      autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
+      syncBarcodeForBillingOnly(labelConfig.barcodeValue, labelConfig);
     }
     setIsGeneratingImg(true);
     try {
@@ -1494,7 +1565,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
   const handlePrintLabels = async () => {
     if (!labelPreviewRef.current) return;
     if (labelConfig.barcodeValue?.trim()) {
-      autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
+      syncBarcodeForBillingOnly(labelConfig.barcodeValue, labelConfig);
     }
     setIsPrinting(true);
 
@@ -2161,6 +2232,7 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
 
   // Quick test print on thermal printer (50x25mm label test or receipt test)
   const handleTestPrint = async () => {
+    syncLabelToInventory();
     try {
       if (printerProtocol === 'tspl') {
         if (!thermalPrinterService.getIsConnected()) {
@@ -2355,13 +2427,13 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
     }
   };
 
-  // Sync current barcode label item into Product Stock inventory & cloud barcodes so scanning it in Billing works immediately
+  // Sync current barcode + price to cloud barcodes ONLY for Billing scanning (without auto-adding to Inventory/Stock)
   const syncLabelToInventory = () => {
     const cleanCode = bengaliToEnglishDigits(labelConfig.barcodeValue || '').trim();
     const activePrice = Number(labelConfig.salePrice || labelConfig.mrp || 0);
     const hasName = Boolean((labelConfig.itemName || '').trim());
     if (cleanCode && (activePrice > 0 || hasName)) {
-      autoSaveToProduct(cleanCode, labelConfig, false);
+      syncBarcodeForBillingOnly(cleanCode, labelConfig);
     }
   };
 
@@ -2749,11 +2821,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                         const val = raw === '' ? undefined : (isNaN(Number(raw)) ? undefined : Number(raw));
                         setLabelConfig((prev) => ({ ...prev, productQuantity: val }));
                       }}
-                      onBlur={() => {
-                        if (labelConfig.itemName?.trim() || activeProductId) {
-                          autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
-                        }
-                      }}
                       placeholder={isBn ? 'যেমন: 10' : 'e.g. 10'}
                       className="w-full bg-stone-50 hover:bg-stone-100/60 focus:bg-white text-stone-900 font-black font-mono border border-stone-200 rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
                     />
@@ -2810,11 +2877,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                     type="text"
                     value={labelConfig.barcodeValue}
                     onChange={(e) => handleBarcodeValueChange(e.target.value)}
-                    onBlur={() => {
-                      if (labelConfig.barcodeValue.trim() && (labelConfig.itemName?.trim() || activeProductId)) {
-                        autoSaveToProduct(labelConfig.barcodeValue.trim(), labelConfig, true);
-                      }
-                    }}
                     placeholder="2001001001001"
                     className="w-full bg-stone-50 hover:bg-stone-100/60 focus:bg-white text-stone-900 font-black font-mono border border-stone-200 rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
                   />
@@ -2866,11 +2928,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                               mrp: val,
                             }));
                           }}
-                          onBlur={() => {
-                            if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
-                              autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
-                            }
-                          }}
                           placeholder={isBn ? 'যেমন: 850' : 'e.g. 850'}
                           className="w-full bg-white text-stone-950 font-bold border border-stone-300 rounded-lg pl-8 pr-2 py-1.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
@@ -2910,11 +2967,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                             if (Number(e.target.value) === 0) e.target.select();
                           }}
                           onChange={(e) => handlePurchasePriceChange(e.target.value)}
-                          onBlur={() => {
-                            if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
-                              autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
-                            }
-                          }}
                           placeholder={isBn ? 'যেমন: 500' : 'e.g. 500'}
                           className="w-full bg-white text-stone-950 font-bold border border-stone-300 rounded-lg pl-8 pr-2 py-1.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
@@ -3204,11 +3256,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                       const val = raw === '' ? undefined : (isNaN(Number(raw)) ? undefined : Number(raw));
                       setLabelConfig((prev) => ({ ...prev, productQuantity: val }));
                     }}
-                    onBlur={() => {
-                      if (labelConfig.itemName?.trim() || activeProductId) {
-                        autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
-                      }
-                    }}
                     placeholder={isBn ? 'যেমন: 10' : 'e.g. 10'}
                     className="w-full border border-stone-200 bg-stone-50/70 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold font-mono focus:outline-none focus:border-blue-500 focus:bg-white transition-all"
                   />
@@ -3249,11 +3296,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                         const raw = e.target.value;
                         const val = raw === '' ? undefined : (isNaN(Number(raw)) ? undefined : Number(raw));
                         setLabelConfig((prev) => ({ ...prev, mrp: val }));
-                      }}
-                      onBlur={() => {
-                        if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
-                          autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
-                        }
                       }}
                       placeholder="1200"
                       className="w-full border border-stone-200 bg-white pl-8 pr-2 py-2 rounded-xl text-xs sm:text-sm font-mono font-bold text-stone-600 line-through"
@@ -3300,11 +3342,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                           salePrice: val,
                         }));
                       }}
-                      onBlur={() => {
-                        if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
-                          autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
-                        }
-                      }}
                       placeholder={isBn ? 'ঐচ্ছিক (ফাঁকা রাখতে পারেন)' : 'Optional'}
                       className="w-full border-2 border-rose-300 bg-white pl-8 pr-2 py-2 rounded-xl text-xs sm:text-sm font-mono font-black text-rose-600 focus:outline-none focus:border-rose-500"
                     />
@@ -3342,11 +3379,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                         if (Number(e.target.value) === 0) e.target.select();
                       }}
                       onChange={(e) => handlePurchasePriceChange(e.target.value)}
-                      onBlur={() => {
-                        if (!justResetPricesRef.current && (labelConfig.itemName?.trim() || activeProductId)) {
-                          autoSaveToProduct(labelConfig.barcodeValue, labelConfig, false);
-                        }
-                      }}
                       placeholder={isBn ? 'যেমন: 500' : 'e.g. 500'}
                       className="w-full border border-stone-200 bg-white pl-8 pr-2 py-2 rounded-xl text-xs sm:text-sm font-mono font-bold text-emerald-700 focus:outline-none focus:border-emerald-500"
                     />
@@ -3444,11 +3476,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                   type="text"
                   value={labelConfig.barcodeValue}
                   onChange={(e) => handleBarcodeValueChange(e.target.value)}
-                  onBlur={() => {
-                    if (labelConfig.barcodeValue.trim() && (labelConfig.itemName?.trim() || activeProductId)) {
-                      autoSaveToProduct(labelConfig.barcodeValue.trim(), labelConfig, true);
-                    }
-                  }}
                   placeholder="যেমন: 2001001001001 বা CF-1002"
                   className="w-full border border-stone-200 bg-white px-3 py-2 rounded-xl text-xs sm:text-sm font-mono font-bold text-stone-800"
                 />
@@ -3910,11 +3937,6 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
                     type="text"
                     value={labelConfig.barcodeValue}
                     onChange={(e) => handleBarcodeValueChange(e.target.value)}
-                    onBlur={() => {
-                      if (labelConfig.barcodeValue.trim() && (labelConfig.itemName?.trim() || activeProductId)) {
-                        autoSaveToProduct(labelConfig.barcodeValue.trim(), labelConfig, true);
-                      }
-                    }}
                     placeholder="যেমন: 2001001001001 বা CF-1002"
                     className="w-full border border-stone-200 bg-white px-3 py-1.5 rounded-xl text-xs font-mono font-bold text-stone-800"
                   />
@@ -6068,16 +6090,28 @@ export const BarcodeTagStudioTab: React.FC<BarcodeTagStudioTabProps> = ({
           products={products}
           onScanSuccess={(scannedCode) => {
             playBarcodeBeep(true);
+            const cleanScanned = bengaliToEnglishDigits(scannedCode || '').trim().toLowerCase();
             const matchesCurrent =
-              scannedCode.trim().toLowerCase() === labelConfig.barcodeValue.trim().toLowerCase();
+              cleanScanned === bengaliToEnglishDigits(labelConfig.barcodeValue || '').trim().toLowerCase() ||
+              cleanScanned === getEffectiveSyncedBarcode(labelConfig.barcodeValue, labelConfig.barcodeType).toLowerCase();
+            const synced = storageService.getSyncedBarcodes().find(
+              (b) => b.barcode.trim().toLowerCase() === cleanScanned
+            );
+            const matchedProd = products?.find(
+              (p) => (p.barcode || '').trim().toLowerCase() === cleanScanned
+            );
+            const resolvedTestPrice =
+              (matchedProd && matchedProd.price > 0 ? matchedProd.price : 0) ||
+              (synced && Number(synced.price) > 0 ? Number(synced.price) : 0) ||
+              (matchesCurrent ? Number(labelConfig.salePrice || labelConfig.mrp || 0) : 0);
             onShowToast(
               isBn
-                ? `✅ সফলভাবে স্ক্যান হয়েছে! কোড: ${scannedCode} ${
+                ? `✅ স্ক্যান সফল! কোড: ${scannedCode}${resolvedTestPrice > 0 ? ` • দাম: ${sym}${resolvedTestPrice}` : ''} ${
                     matchesCurrent ? '(বর্তমান বারকোডের সাথে ১০০% মিলেছে)' : ''
-                  } - যেকোনো বিলিং অ্যাপসে স্ক্যান হবে!`
-                : `✅ Scan Successful! Code: ${scannedCode} ${
+                  }`
+                : `✅ Scan Successful! Code: ${scannedCode}${resolvedTestPrice > 0 ? ` • Price: ${sym}${resolvedTestPrice}` : ''} ${
                     matchesCurrent ? '(100% matched)' : ''
-                  } - Fully ready for any billing app!`,
+                  }`,
               'success'
             );
             setIsScannerTestOpen(false);

@@ -93,6 +93,7 @@ export interface ScanResult {
   currentQty?: number;
   prevented?: boolean;
   requiresConfirmation?: boolean;
+  ignored?: boolean;
 }
 
 export interface BarcodeScannerModalProps {
@@ -122,6 +123,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const nativeDetectorTimerRef = useRef<number | null>(null);
   const lastScannedRef = useRef<{ code: string; time: number }>({ code: '', time: 0 });
   const lastGlobalScanTimeRef = useRef<number>(0);
+  const cameraOpLockRef = useRef<Promise<void>>(Promise.resolve());
+  const isDetectingFrameRef = useRef<boolean>(false);
 
   const [isStarting, setIsStarting] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -138,6 +141,16 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     status?: 'added' | 'prevented' | 'confirming';
   } | null>(null);
 
+  // Refs keep live values without recreating callbacks or restarting the camera stream on every scan
+  const onScanSuccessRef = useRef(onScanSuccess);
+  onScanSuccessRef.current = onScanSuccess;
+  const soundEnabledRef = useRef(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
+  const isDuplicatePromptOpenRef = useRef(isDuplicatePromptOpen);
+  isDuplicatePromptOpenRef.current = isDuplicatePromptOpen;
+  const isBnRef = useRef(isBn);
+  isBnRef.current = isBn;
+
   useBackHandler(
     'barcodeScannerModal',
     isOpen,
@@ -148,109 +161,119 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     55
   );
 
-  const stopScanner = useCallback(async () => {
-    if (nativeDetectorTimerRef.current) {
-      window.clearInterval(nativeDetectorTimerRef.current);
-      nativeDetectorTimerRef.current = null;
-    }
-    const instance = html5QrCodeRef.current;
-    if (!instance) return;
-    try {
-      if (instance.isScanning) {
-        await instance.stop();
+  const stopScanner = useCallback(() => {
+    cameraOpLockRef.current = cameraOpLockRef.current.then(async () => {
+      if (nativeDetectorTimerRef.current) {
+        window.clearInterval(nativeDetectorTimerRef.current);
+        nativeDetectorTimerRef.current = null;
       }
-      instance.clear();
-    } catch (e) {
-      console.warn('Stop scanner note:', e);
-    } finally {
-      html5QrCodeRef.current = null;
-    }
+      isDetectingFrameRef.current = false;
+      const instance = html5QrCodeRef.current;
+      if (!instance) return;
+      try {
+        if (instance.isScanning) {
+          await instance.stop();
+        }
+        instance.clear();
+      } catch (e) {
+        console.warn('Stop scanner note:', e);
+      } finally {
+        html5QrCodeRef.current = null;
+      }
+    });
+    return cameraOpLockRef.current;
   }, []);
 
-  // FAST ACTION Scan Handler: Beep + Haptic + Duplicate Protection + Add to Bill
-  const handleDecodedCode = useCallback(
-    (decodedText: string) => {
-      // Pause scanner while duplicate confirmation prompt is open
-      if (isDuplicatePromptOpen) return;
+  // FAST ACTION Scan Handler: Beep + Haptic + Duplicate Protection + Instant Add to Bill
+  const handleDecodedCode = useCallback((decodedText: string) => {
+    // Pause scanner while duplicate confirmation prompt is open
+    if (isDuplicatePromptOpenRef.current) return;
 
-      const cleanCode = (decodedText || '').trim();
-      if (!cleanCode) return;
+    const cleanCode = (decodedText || '').trim();
+    if (!cleanCode) return;
 
-      const now = Date.now();
-      // 1. Strict 900ms debouncing timer between any consecutive scans to eliminate rapid-trigger multi-add bug
-      if (now - lastGlobalScanTimeRef.current < 900) {
-        return;
-      }
+    const now = Date.now();
+    // 1. Short 220ms guard between different barcodes so rapid consecutive scanning feels instant
+    if (
+      lastScannedRef.current.code !== cleanCode &&
+      now - lastGlobalScanTimeRef.current < 220
+    ) {
+      return;
+    }
 
-      // 2. Cooldown for the same barcode (3.5s) to prevent camera jitter multi-scans
-      const cooldownMs = 3500;
-      if (
-        lastScannedRef.current.code === cleanCode &&
-        now - lastScannedRef.current.time < cooldownMs
-      ) {
-        return;
-      }
-      lastGlobalScanTimeRef.current = now;
-      lastScannedRef.current = { code: cleanCode, time: now };
+    // 2. Cooldown for the exact same barcode (2.0s) to prevent camera jitter multi-scans
+    const cooldownMs = 2000;
+    if (
+      lastScannedRef.current.code === cleanCode &&
+      now - lastScannedRef.current.time < cooldownMs
+    ) {
+      return;
+    }
 
-      // Process scan in BillingTab
-      const result = onScanSuccess(cleanCode);
+    // Process scan immediately in BillingTab
+    const result = onScanSuccessRef.current(cleanCode);
+    if (result && result.ignored) {
+      return;
+    }
 
-      // 1. Single scan duplicate prevention active: do not increment, sound distinct warning buzz
-      if (result && result.prevented) {
-        playBarcodeWarningBeep(soundEnabled);
-        try {
-          if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
-        } catch {}
-        setLastScanFeedback({
-          code: cleanCode,
-          itemName: result.itemName,
-          price: result.price,
-          matched: true,
-          count: result.currentQty || 1,
-          status: 'prevented',
-        });
-        return;
-      }
+    lastGlobalScanTimeRef.current = now;
+    lastScannedRef.current = { code: cleanCode, time: now };
 
-      // 2. Duplicate prompt requested: sound warning buzz and show prompt
-      if (result && result.requiresConfirmation) {
-        playBarcodeWarningBeep(soundEnabled);
-        try {
-          if (navigator.vibrate) navigator.vibrate(80);
-        } catch {}
-        setLastScanFeedback({
-          code: cleanCode,
-          itemName: result.itemName,
-          price: result.price,
-          matched: true,
-          count: result.currentQty || 1,
-          status: 'confirming',
-        });
-        return;
-      }
+    const soundOn = soundEnabledRef.current;
 
-      // 3. Normal fresh addition: Crisp POS laser beep + haptic vibrate
-      playBarcodeBeep(soundEnabled);
+    // 1. Single scan duplicate prevention active: do not increment, sound distinct warning buzz
+    if (result && result.prevented) {
+      playBarcodeWarningBeep(soundOn);
       try {
-        if (navigator.vibrate) {
-          navigator.vibrate(60);
-        }
+        if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
       } catch {}
-
-      setLastScanFeedback((prev) => ({
+      setLastScanFeedback({
         code: cleanCode,
-        itemName: result && typeof result === 'object' ? result.itemName : undefined,
-        price: result && typeof result === 'object' ? result.price : undefined,
-        matched: result && typeof result === 'object' ? result.matched : true,
-        count: (prev?.count || 0) + 1,
-        status: 'added',
-      }));
-    },
-    [onScanSuccess, soundEnabled, isDuplicatePromptOpen]
-  );
+        itemName: result.itemName,
+        price: result.price,
+        matched: true,
+        count: result.currentQty || 1,
+        status: 'prevented',
+      });
+      return;
+    }
 
-  // Parallel Turbo Native BarcodeDetector loop for <50ms hardware detection
+    // 2. Duplicate prompt requested: sound warning buzz and show prompt
+    if (result && result.requiresConfirmation) {
+      playBarcodeWarningBeep(soundOn);
+      try {
+        if (navigator.vibrate) navigator.vibrate(80);
+      } catch {}
+      setLastScanFeedback({
+        code: cleanCode,
+        itemName: result.itemName,
+        price: result.price,
+        matched: true,
+        count: result.currentQty || 1,
+        status: 'confirming',
+      });
+      return;
+    }
+
+    // 3. Normal fresh addition: Crisp POS laser beep + haptic vibrate
+    playBarcodeBeep(soundOn);
+    try {
+      if (navigator.vibrate) {
+        navigator.vibrate(60);
+      }
+    } catch {}
+
+    setLastScanFeedback((prev) => ({
+      code: cleanCode,
+      itemName: result && typeof result === 'object' ? result.itemName : undefined,
+      price: result && typeof result === 'object' ? result.price : undefined,
+      matched: result && typeof result === 'object' ? result.matched : true,
+      count: (prev?.count || 0) + 1,
+      status: 'added',
+    }));
+  }, []);
+
+  // Parallel Turbo Native BarcodeDetector loop with non-overlapping frame lock
   const attachTurboNativeBarcodeDetector = useCallback(() => {
     if (nativeDetectorTimerRef.current) {
       window.clearInterval(nativeDetectorTimerRef.current);
@@ -275,114 +298,145 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       });
 
       nativeDetectorTimerRef.current = window.setInterval(async () => {
+        if (
+          document.hidden ||
+          isDetectingFrameRef.current ||
+          isDuplicatePromptOpenRef.current
+        ) {
+          return;
+        }
+        const regionEl = document.getElementById(scannerRegionId);
+        const videoEl = regionEl?.querySelector('video') as HTMLVideoElement | null;
+        if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth <= 0) return;
+
+        isDetectingFrameRef.current = true;
         try {
-          const regionEl = document.getElementById(scannerRegionId);
-          const videoEl = regionEl?.querySelector('video') as HTMLVideoElement | null;
-          if (!videoEl || videoEl.readyState < 2) return;
           const barcodes = await detector.detect(videoEl);
           if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
             handleDecodedCode(String(barcodes[0].rawValue));
           }
-        } catch {}
-      }, 80);
+        } catch {
+        } finally {
+          isDetectingFrameRef.current = false;
+        }
+      }, 75);
     } catch {}
   }, [handleDecodedCode]);
 
   const startScanner = useCallback(
-    async (mode: 'environment' | 'user') => {
-      setIsStarting(true);
-      setCameraError(null);
-      await stopScanner();
+    (mode: 'environment' | 'user') => {
+      cameraOpLockRef.current = cameraOpLockRef.current.then(async () => {
+        setIsStarting(true);
+        setCameraError(null);
 
-      try {
-        const el = document.getElementById(scannerRegionId);
-        if (!el) {
-          setIsStarting(false);
-          return;
+        if (nativeDetectorTimerRef.current) {
+          window.clearInterval(nativeDetectorTimerRef.current);
+          nativeDetectorTimerRef.current = null;
+        }
+        isDetectingFrameRef.current = false;
+        const existingInstance = html5QrCodeRef.current;
+        if (existingInstance) {
+          try {
+            if (existingInstance.isScanning) {
+              await existingInstance.stop();
+            }
+            existingInstance.clear();
+          } catch {}
+          html5QrCodeRef.current = null;
         }
 
-        const formatsToSupport = [
-          Html5QrcodeSupportedFormats.CODE_128,
-          Html5QrcodeSupportedFormats.EAN_13,
-          Html5QrcodeSupportedFormats.EAN_8,
-          Html5QrcodeSupportedFormats.UPC_A,
-          Html5QrcodeSupportedFormats.UPC_E,
-          Html5QrcodeSupportedFormats.CODE_39,
-          Html5QrcodeSupportedFormats.CODE_93,
-          Html5QrcodeSupportedFormats.ITF,
-          Html5QrcodeSupportedFormats.QR_CODE,
-        ];
-
-        const qr = new Html5Qrcode(scannerRegionId, {
-          formatsToSupport,
-          verbose: false,
-          useBarCodeDetectorIfSupported: true,
-        });
-        html5QrCodeRef.current = qr;
-
-        // Ultra fast 30 FPS scanning with wide 1D barcode viewfinder
-        const config = {
-          fps: 30,
-          qrbox: (viewfinderWidth: number, viewfinderHeight: number) => ({
-            width: Math.max(220, Math.floor(viewfinderWidth * 0.92)),
-            height: Math.max(105, Math.floor(viewfinderHeight * 0.58)),
-          }),
-          aspectRatio: 1.6,
-          disableFlip: false,
-        };
-
         try {
-          await qr.start(
-            { facingMode: mode },
-            config,
-            (decodedText) => {
-              handleDecodedCode(decodedText);
-            },
-            () => {}
-          );
-        } catch {
-          const cameras = await Html5Qrcode.getCameras();
-          if (cameras && cameras.length > 0) {
-            const backCam =
-              cameras.find((c) => /back|rear|environment/i.test(c.label)) ||
-              cameras[cameras.length - 1];
+          const el = document.getElementById(scannerRegionId);
+          if (!el) {
+            setIsStarting(false);
+            return;
+          }
+
+          const formatsToSupport = [
+            Html5QrcodeSupportedFormats.CODE_128,
+            Html5QrcodeSupportedFormats.EAN_13,
+            Html5QrcodeSupportedFormats.EAN_8,
+            Html5QrcodeSupportedFormats.UPC_A,
+            Html5QrcodeSupportedFormats.UPC_E,
+            Html5QrcodeSupportedFormats.CODE_39,
+            Html5QrcodeSupportedFormats.CODE_93,
+            Html5QrcodeSupportedFormats.ITF,
+            Html5QrcodeSupportedFormats.QR_CODE,
+          ];
+
+          const hasNativeDetector = Boolean((window as any).BarcodeDetector);
+          const qr = new Html5Qrcode(scannerRegionId, {
+            formatsToSupport,
+            verbose: false,
+            useBarCodeDetectorIfSupported: !hasNativeDetector,
+          });
+          html5QrCodeRef.current = qr;
+
+          // Keep fallback ZXing loop light (12-18 fps) when native hardware detector handles 75ms scans
+          const config = {
+            fps: hasNativeDetector ? 12 : 20,
+            qrbox: (viewfinderWidth: number, viewfinderHeight: number) => ({
+              width: Math.max(220, Math.floor(viewfinderWidth * 0.92)),
+              height: Math.max(105, Math.floor(viewfinderHeight * 0.58)),
+            }),
+            aspectRatio: 1.6,
+            disableFlip: false,
+          };
+
+          try {
             await qr.start(
-              backCam.id,
+              { facingMode: mode },
               config,
               (decodedText) => {
                 handleDecodedCode(decodedText);
               },
               () => {}
             );
-          } else {
-            throw new Error(
-              isBn
-                ? 'ক্যামেরা খুঁজে পাওয়া যায়নি বা পারমিশন দেওয়া হয়নি।'
-                : 'Camera not found or permission denied.'
-            );
+          } catch {
+            const cameras = await Html5Qrcode.getCameras();
+            if (cameras && cameras.length > 0) {
+              const backCam =
+                cameras.find((c) => /back|rear|environment/i.test(c.label)) ||
+                cameras[cameras.length - 1];
+              await qr.start(
+                backCam.id,
+                config,
+                (decodedText) => {
+                  handleDecodedCode(decodedText);
+                },
+                () => {}
+              );
+            } else {
+              throw new Error(
+                isBnRef.current
+                  ? 'ক্যামেরা খুঁজে পাওয়া যায়নি বা পারমিশন দেওয়া হয়নি।'
+                  : 'Camera not found or permission denied.'
+              );
+            }
           }
+
+          try {
+            await qr.applyVideoConstraints({
+              advanced: [{ focusMode: 'continuous' } as any],
+            });
+          } catch {}
+
+          attachTurboNativeBarcodeDetector();
+        } catch (err: any) {
+          console.warn('Fast camera scanner start error:', err);
+          setCameraError(
+            err?.message ||
+              (isBnRef.current
+                ? 'ক্যামেরা চালু করা যায়নি। অনুগ্রহ করে ব্রাউজারে ক্যামেরা পারমিশন Allow করুন।'
+                : 'Could not start camera. Please allow camera permissions.')
+          );
+        } finally {
+          setIsStarting(false);
         }
-
-        try {
-          await qr.applyVideoConstraints({
-            advanced: [{ focusMode: 'continuous' } as any],
-          });
-        } catch {}
-
-        attachTurboNativeBarcodeDetector();
-      } catch (err: any) {
-        console.warn('Fast camera scanner start error:', err);
-        setCameraError(
-          err?.message ||
-            (isBn
-              ? 'ক্যামেরা চালু করা যায়নি। অনুগ্রহ করে ব্রাউজারে ক্যামেরা পারমিশন Allow করুন।'
-              : 'Could not start camera. Please allow camera permissions.')
-        );
-      } finally {
-        setIsStarting(false);
-      }
+      });
+      return cameraOpLockRef.current;
     },
-    [attachTurboNativeBarcodeDetector, handleDecodedCode, isBn, stopScanner]
+    [attachTurboNativeBarcodeDetector, handleDecodedCode]
   );
 
   useEffect(() => {
@@ -391,7 +445,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       lastScannedRef.current = { code: '', time: 0 };
       const timer = setTimeout(() => {
         startScanner(facingMode);
-      }, 50);
+      }, 30);
       return () => {
         clearTimeout(timer);
         stopScanner();

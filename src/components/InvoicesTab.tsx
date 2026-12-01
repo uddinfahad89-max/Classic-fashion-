@@ -17,6 +17,7 @@ import {
   BarChart3,
   ChevronDown,
   ChevronUp,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { BillInvoice, ThermalPrinterSettings, Language, UserProfile } from '../types';
 import { thermalPrinterService } from '../services/thermalPrinterService';
@@ -41,9 +42,16 @@ interface InvoicesTabProps {
   userProfile?: UserProfile;
   onSyncInvoices?: () => void;
   isSyncing?: boolean;
+  onOpenMonthlyReport?: (monthStr?: string) => void;
+  onOpenReturnExchange?: (bill: BillInvoice) => void;
 }
 
-type DateFilterPreset = 'all' | 'today' | 'yesterday' | 'week' | 'custom';
+type DateFilterPreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'custom';
+
+const getCurrentMonthCode = (): string => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+};
 
 const MONTH_NAMES = [
   'Jan',
@@ -119,6 +127,8 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
   userProfile,
   onSyncInvoices,
   isSyncing = false,
+  onOpenMonthlyReport,
+  onOpenReturnExchange,
 }) => {
   const isBn = language === 'bn';
   const canDelete =
@@ -132,8 +142,11 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showSummaryCard, setShowSummaryCard] = useState(true);
   const [datePreset, setDatePreset] = useState<DateFilterPreset>('all');
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthCode());
   const [customDate, setCustomDate] = useState('');
-  const [paymentFilter, setPaymentFilter] = useState<'all' | 'estimate' | 'cash' | 'upi' | 'card' | 'due' | 'tailoring'>('all');
+  const [paymentFilter, setPaymentFilter] = useState<
+    'all' | 'estimate' | 'cash' | 'upi' | 'card' | 'split' | 'due' | 'return' | 'tailoring'
+  >('all');
   const [cashierFilter, setCashierFilter] = useState<string>('all');
   const [localSort, setLocalSort] = useState<SortOption>(sortOption);
   const [editingBill, setEditingBill] = useState<BillInvoice | null>(null);
@@ -222,6 +235,12 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
       } else if (datePreset === 'week') {
         const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
         if (bill.timestamp < sevenDaysAgo) return false;
+      } else if (datePreset === 'month' && selectedMonth) {
+        const [yStr, mStr] = selectedMonth.split('-');
+        const bd = new Date(bill.timestamp);
+        if (bd.getFullYear() !== Number(yStr) || bd.getMonth() !== Number(mStr) - 1) {
+          return false;
+        }
       } else if (datePreset === 'custom' && customDate) {
         const [year, month, day] = customDate.split('-').map(Number);
         const target = new Date(year, month - 1, day);
@@ -230,6 +249,8 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
 
       if (paymentFilter === 'tailoring') {
         if (!bill.isTailoring) return false;
+      } else if (paymentFilter === 'return') {
+        if (!bill.isReturn) return false;
       } else if (paymentFilter === 'estimate') {
         const isEst =
           bill.paymentMethod === 'estimate' ||
@@ -265,7 +286,7 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
           return b.timestamp - a.timestamp;
       }
     });
-  }, [bills, effectiveSearchTerm, datePreset, customDate, paymentFilter, cashierFilter, localSort]);
+  }, [bills, effectiveSearchTerm, datePreset, selectedMonth, customDate, paymentFilter, cashierFilter, localSort]);
 
   const stats = useMemo(() => {
     const totalCount = filteredBills.length;
@@ -291,6 +312,18 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
         continue;
       }
 
+      if (b.isReturn) {
+        const refundVal = Number(b.refundAmount) || 0;
+        if (refundVal > 0) {
+          salesRevenue -= refundVal;
+          cashPaid -= refundVal;
+        } else {
+          salesRevenue += amount;
+          cashPaid += Number(b.paidAmount) || amount;
+        }
+        continue;
+      }
+
       salesCount += 1;
       salesRevenue += amount;
 
@@ -310,11 +343,18 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
         dueRevenue += dueAmt;
       }
 
-      const paidAmt = Math.max(0, amount - dueAmt);
-      if (b.paymentMethod === 'upi') {
-        upiPaid += paidAmt;
+      if (b.paymentMethod === 'split' && b.paymentSplits && b.paymentSplits.length > 0) {
+        for (const sp of b.paymentSplits) {
+          if (sp.method === 'upi') upiPaid += sp.amount || 0;
+          else if (sp.method === 'cash' || sp.method === 'card') cashPaid += sp.amount || 0;
+        }
       } else {
-        cashPaid += paidAmt;
+        const paidAmt = Math.max(0, amount - dueAmt);
+        if (b.paymentMethod === 'upi') {
+          upiPaid += paidAmt;
+        } else {
+          cashPaid += paidAmt;
+        }
       }
     }
 
@@ -329,8 +369,12 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
         Boolean(b.isEstimate);
       if (isEst) continue;
       if (isSameDay(b.timestamp, now)) {
-        todayCount += 1;
-        todayRevenue += Number(b.grandTotal) || 0;
+        if (b.isReturn) {
+          todayRevenue -= Number(b.refundAmount) || 0;
+        } else {
+          todayCount += 1;
+          todayRevenue += Number(b.grandTotal) || 0;
+        }
       }
     }
 
@@ -565,14 +609,25 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowSummaryCard((prev) => !prev)}
-            className="px-2 py-1 rounded-lg bg-white hover:bg-stone-100 border border-stone-200 text-[11px] font-bold text-stone-600 flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-          >
-            <span>{showSummaryCard ? (isBn ? 'লুকান' : 'Hide') : (isBn ? 'দেখুন' : 'Show')}</span>
-            {showSummaryCard ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenMonthlyReport && (
+              <button
+                type="button"
+                onClick={() => onOpenMonthlyReport(selectedMonth)}
+                className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
+              >
+                <span>{isBn ? '📅 মাসিক রিপোর্ট' : '📅 Monthly'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowSummaryCard((prev) => !prev)}
+              className="px-2 py-1 rounded-lg bg-white hover:bg-stone-100 border border-stone-200 text-[11px] font-bold text-stone-600 flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+            >
+              <span>{showSummaryCard ? (isBn ? 'লুকান' : 'Hide') : (isBn ? 'দেখুন' : 'Show')}</span>
+              {showSummaryCard ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          </div>
         </div>
 
         {showSummaryCard && (
@@ -644,12 +699,12 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
       {showFilters && (
         <div className="px-4 py-2.5 bg-stone-50 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2 text-xs animate-in fade-in duration-150">
           <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-            {(['all', 'today', 'yesterday', 'week', 'custom'] as DateFilterPreset[]).map((preset) => (
+            {(['all', 'today', 'yesterday', 'week', 'month', 'custom'] as DateFilterPreset[]).map((preset) => (
               <button
                 key={preset}
                 type="button"
                 onClick={() => setDatePreset(preset)}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all cursor-pointer shrink-0 ${
                   datePreset === preset
                     ? 'bg-[#0066cc] text-white'
                     : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'
@@ -663,6 +718,10 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
                   ? 'Yesterday'
                   : preset === 'week'
                   ? '7 Days'
+                  : preset === 'month'
+                  ? isBn
+                    ? 'মাসিক'
+                    : 'Month'
                   : 'Custom'}
               </button>
             ))}
@@ -695,6 +754,8 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
               <option value="cash">Cash</option>
               <option value="upi">UPI</option>
               <option value="card">Card</option>
+              <option value="split">Split</option>
+              <option value="return">Return / Exchange</option>
               <option value="due">Due</option>
             </select>
 
@@ -713,6 +774,33 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
               </button>
             )}
           </div>
+
+          {datePreset === 'month' && (
+            <div className="w-full flex items-center justify-between gap-2 pt-1.5 border-t border-stone-200/70 mt-1">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-stone-500 font-medium">
+                  {isBn ? 'মাস:' : 'Month:'}
+                </span>
+                <input
+                  type="month"
+                  value={selectedMonth}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedMonth(e.target.value);
+                  }}
+                  className="bg-white border border-stone-200 rounded-lg px-2 py-1 text-xs font-mono font-bold text-stone-700"
+                />
+              </div>
+              {onOpenMonthlyReport && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMonthlyReport(selectedMonth)}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {isBn ? 'বিস্তারিত মাসিক রিপোর্ট →' : 'Full Monthly Report →'}
+                </button>
+              )}
+            </div>
+          )}
 
           {datePreset === 'custom' && (
             <div className="w-full flex items-center gap-2 pt-1.5 border-t border-stone-200/70 mt-1">
@@ -802,7 +890,11 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
                         <span>-{sym}{bill.discount}</span>
                       </span>
                     )}
-                    {!isEstBill && bill.paymentMethod === 'cash' ? (
+                    {bill.isReturn ? (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-bold border border-rose-200">
+                        {isBn ? 'রিটার্ন / এক্সচেঞ্জ' : 'RETURN / EXCH'}
+                      </span>
+                    ) : !isEstBill && bill.paymentMethod === 'cash' ? (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[10px] font-bold border border-emerald-200">
                         {isBn ? 'ক্যাশ (Cash)' : 'CASH'}
                         {isDue && (bill.paymentStatus === 'PARTIAL' ? ' • আংশিক' : ' • বাকি')}
@@ -811,6 +903,16 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-purple-50 text-purple-700 text-[10px] font-bold border border-purple-200">
                         {isBn ? 'ইউপিআই (UPI)' : 'UPI'}
                         {isDue && (bill.paymentStatus === 'PARTIAL' ? ' • আংশিক' : ' • বাকি')}
+                      </span>
+                    ) : !isEstBill && bill.paymentMethod === 'card' ? (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[10px] font-bold border border-indigo-200">
+                        {isBn ? 'কার্ড (Card)' : 'CARD'}
+                        {isDue && (bill.paymentStatus === 'PARTIAL' ? ' • আংশিক' : ' • বাকি')}
+                      </span>
+                    ) : !isEstBill && bill.paymentMethod === 'split' ? (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[10px] font-bold border border-blue-200">
+                        {isBn ? 'স্প্লিট (Split)' : 'SPLIT'}
+                        {isDue && ' • বাকি'}
                       </span>
                     ) : !isEstBill && bill.paymentMethod !== 'due' && !isDue ? (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[10px] font-bold">
@@ -880,6 +982,19 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
                   >
                     <MessageCircle className="w-4 h-4 text-emerald-600" />
                   </button>
+                  {onOpenReturnExchange && !isEstBill && !bill.isReturn && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenReturnExchange(bill);
+                      }}
+                      className="p-2 rounded-xl text-rose-500 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer"
+                      title={isBn ? 'পণ্য রিটার্ন / এক্সচেঞ্জ করুন' : 'Return / Exchange Items'}
+                    >
+                      <ArrowLeftRight className="w-4 h-4" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => {
