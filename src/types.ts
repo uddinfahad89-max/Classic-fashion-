@@ -427,6 +427,7 @@ export interface ThermalPrinterSettings {
   enableSwipeNavigation?: boolean;
   autoOpenReceiptAfterBill?: boolean;
   showPreviousBalanceOnBill?: boolean;
+  showInvoicesInDaybook?: boolean;
   autoDeleteRecycleBin90Days?: boolean;
   // GST Settings (Optional)
   storeGstin?: string;

@@ -881,6 +881,41 @@ export const Header: React.FC<HeaderProps> = ({
                     </span>
                   </button>
 
+                  {onUpdateSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings({
+                          ...settings,
+                          showInvoicesInDaybook: !Boolean(settings.showInvoicesInDaybook),
+                        });
+                      }}
+                      className="w-full text-left px-3.5 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <BookOpen className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="truncate">
+                          {isBn ? 'ডে বুকে ডেইলি ইনভয়েস' : 'Show Bills in Daybook'}
+                        </span>
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border shrink-0 ${
+                          settings.showInvoicesInDaybook
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-stone-100 text-stone-600 border-stone-200'
+                        }`}
+                      >
+                        {settings.showInvoicesInDaybook
+                          ? isBn
+                            ? 'চালু'
+                            : 'ON'
+                          : isBn
+                          ? 'বন্ধ'
+                          : 'OFF'}
+                      </span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {

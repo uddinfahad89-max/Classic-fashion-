@@ -124,21 +124,34 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
     return d.getFullYear() === year && d.getMonth() === month;
   };
 
+  const showInvoicesInDaybook = Boolean(settings.showInvoicesInDaybook);
+
+  const isAutoInvoiceCashEntry = (note?: string) => {
+    if (!note) return false;
+    return (
+      note.startsWith('POS ') ||
+      note.startsWith('Advance/Part ') ||
+      note.startsWith('Advance on Sale #')
+    );
+  };
+
   // Monthly Quick Summary for the Monthly Report card
   const monthlySummary = useMemo(() => {
     let salesIn = 0;
     let billsCount = 0;
-    for (const b of bills) {
-      if (b.paymentMethod === 'due') continue;
-      if (isSameMonthCode(b.timestamp, selectedMonth)) {
-        salesIn += b.grandTotal;
-        billsCount += 1;
+    if (showInvoicesInDaybook) {
+      for (const b of bills) {
+        if (b.paymentMethod === 'due') continue;
+        if (isSameMonthCode(b.timestamp, selectedMonth)) {
+          salesIn += b.grandTotal;
+          billsCount += 1;
+        }
       }
     }
     let manualIn = 0;
     let cashOut = 0;
     for (const e of entries) {
-      if (e.note?.startsWith('POS ')) continue;
+      if (isAutoInvoiceCashEntry(e.note)) continue;
       if (!isSameMonthCode(e.timestamp, selectedMonth)) continue;
       if (e.type === 'Income') manualIn += e.amount;
       else cashOut += e.amount;
@@ -156,10 +169,11 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
       cashOut,
       netCash: totalIn - cashOut,
     };
-  }, [bills, entries, selectedMonth, isBn]);
+  }, [bills, entries, selectedMonth, isBn, showInvoicesInDaybook]);
 
-  // 1. Filtered Bills based on date filter
+  // 1. Filtered Bills based on date filter (only when Daybook invoice display is enabled)
   const filteredBills = useMemo(() => {
+    if (!showInvoicesInDaybook) return [];
     return bills.filter((b) => {
       // only paid bills count towards daily cash sales
       if (b.paymentMethod === 'due') return false;
@@ -182,12 +196,12 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
       }
       return true; // 'all'
     });
-  }, [bills, dateFilter, selectedMonth, customDate]);
+  }, [bills, dateFilter, selectedMonth, customDate, showInvoicesInDaybook]);
 
   // 2. Filtered Manual Cash Entries based on date filter
   const filteredEntries = useMemo(() => {
     return entries.filter((e) => {
-      if (e.note?.startsWith('POS ')) return false; // ignore auto-pos mirrors to prevent double counting
+      if (isAutoInvoiceCashEntry(e.note)) return false; // exclude auto-pos invoice mirrors
 
       if (dateFilter === 'today') {
         return isSameDay(e.timestamp, new Date());
@@ -350,7 +364,11 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
               +{sym}{totalCashIn.toFixed(0)}
             </div>
             <span className="text-[9px] sm:text-[10px] text-stone-400 font-medium truncate block">
-              {filteredBills.length} {isBn ? 'বিল' : 'sales'} + {isBn ? 'জমা' : 'in'}
+              {showInvoicesInDaybook
+                ? `${filteredBills.length} ${isBn ? 'বিল' : 'sales'} + ${isBn ? 'জমা' : 'in'}`
+                : isBn
+                ? 'শুধু ম্যানুয়াল জমা'
+                : 'Manual cash in'}
             </span>
           </div>
 
@@ -555,9 +573,11 @@ export const CashbookTab: React.FC<CashbookTabProps> = ({
                     <span className="text-xs sm:text-sm font-black font-mono text-rose-200">
                       Out: -{sym}{Math.round(monthlySummary.cashOut).toLocaleString('en-IN')}
                     </span>
-                    <span className="text-[11px] text-slate-200 font-mono">
-                      ({monthlySummary.billsCount} {isBn ? 'বিল' : 'bills'})
-                    </span>
+                    {monthlySummary.billsCount > 0 && (
+                      <span className="text-[11px] text-slate-200 font-mono">
+                        ({monthlySummary.billsCount} {isBn ? 'বিল' : 'bills'})
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

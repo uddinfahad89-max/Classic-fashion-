@@ -121,6 +121,7 @@ const DEFAULT_SETTINGS: ThermalPrinterSettings = {
   enableSwipeNavigation: false,
   autoOpenReceiptAfterBill: false,
   showPreviousBalanceOnBill: true,
+  showInvoicesInDaybook: false,
   autoDeleteRecycleBin90Days: true,
   storeGstin: '',
   defaultGstRate: 5,
