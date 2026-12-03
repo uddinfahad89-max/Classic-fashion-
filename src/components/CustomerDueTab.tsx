@@ -34,7 +34,8 @@ import { KhatabookEntryModal, KhatabookEntryPayload } from './KhatabookEntryModa
 import { useBackHandler } from '../utils/useBackHandler';
 import { ExcelDueImportModal, ParsedDueRow } from './ExcelDueImportModal';
 import { WhatsAppDueAssistantModal, formatIndianWhatsAppPhone } from './WhatsAppDueAssistantModal';
-import { buildDuePaymentWhatsAppSection } from '../utils/whatsappHelper';
+import { buildDuePaymentWhatsAppSection, openExternalUrlSafe } from '../utils/whatsappHelper';
+import { generateDueQrCardPngSync, shareQrCardWithWhatsAppFallback } from '../utils/qrCode';
 
 interface CustomerDueTabProps {
   dues: CustomerDue[];
@@ -508,8 +509,9 @@ export const CustomerDueTab: React.FC<CustomerDueTabProps> = ({
         settings.upiId?.trim() &&
         customer.dueAmount > 0
       ) {
+        const cleanUpi = settings.upiId.trim();
         const paySection = buildDuePaymentWhatsAppSection({
-          upiId: settings.upiId.trim(),
+          upiId: cleanUpi,
           storeName: store,
           amount: customer.dueAmount,
           customerName: customer.name,
@@ -519,6 +521,33 @@ export const CustomerDueTab: React.FC<CustomerDueTabProps> = ({
         if (paySection.text) {
           message += `\n\n${paySection.text.trim()}`;
         }
+
+        const whatsappUrl = cleanPhone
+          ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
+          : `https://wa.me/?text=${encodeURIComponent(message)}`;
+
+        const card = generateDueQrCardPngSync({
+          storeName: store,
+          customerName: customer.name,
+          amount: customer.dueAmount,
+          vpa: cleanUpi,
+          currencySymbol: sym,
+        });
+        if (!card) {
+          openExternalUrlSafe(whatsappUrl);
+          return;
+        }
+        void shareQrCardWithWhatsAppFallback({
+          card,
+          title: `${store} - ${customer.name} Due QR`,
+          text: message,
+          whatsappUrl,
+          amount: customer.dueAmount,
+          currencySymbol: sym,
+          customerName: customer.name,
+          upiId: cleanUpi,
+        });
+        return;
       }
     }
 
@@ -526,7 +555,7 @@ export const CustomerDueTab: React.FC<CustomerDueTabProps> = ({
       ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
       : `https://wa.me/?text=${encodeURIComponent(message)}`;
 
-    window.open(url, '_blank');
+    openExternalUrlSafe(url);
   };
 
   // Initials generator

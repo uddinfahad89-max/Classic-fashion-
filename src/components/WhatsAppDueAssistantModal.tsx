@@ -40,7 +40,7 @@ import {
 import { CustomerDue, Language, ThermalPrinterSettings } from '../types';
 import { useBackHandler } from '../utils/useBackHandler';
 import { buildDuePaymentWhatsAppSection } from '../utils/whatsappHelper';
-import { generateDueQrCardPng, shareQrCardWithWhatsAppFallback } from '../utils/qrCode';
+import { generateDueQrCardPngSync, shareQrCardWithWhatsAppFallback } from '../utils/qrCode';
 
 export const formatIndianWhatsAppPhone = (rawPhone: string): string => {
   const digits = (rawPhone || '').replace(/[^0-9]/g, '');
@@ -411,7 +411,8 @@ ${storeName}`;
       !includePayLinkAndQr ||
       !settings.upiId?.trim() ||
       customer.dueAmount <= 0 ||
-      baseMsg.includes('/pay?pa=')
+      baseMsg.includes('UPI ID:') ||
+      baseMsg.includes('QR কোড')
     ) {
       return baseMsg;
     }
@@ -448,19 +449,10 @@ ${storeName}`;
   const currentSingleMessage = activeCustomer ? generatePoliteMessage(activeCustomer) : '';
   const currentBulkMessage = currentBulkCustomer ? generatePoliteMessage(currentBulkCustomer) : '';
 
-  // Handle direct WhatsApp launch
-  const handleSendWhatsApp = (customer: CustomerDue) => {
-    const message = generatePoliteMessage(customer);
-    const cleanPhone = formatIndianWhatsAppPhone(customer.phone || '');
-    const url = cleanPhone
-      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
-      : `https://wa.me/?text=${encodeURIComponent(message)}`;
-    window.open(url, '_blank');
-  };
-
   // Share QR Payment Card PNG + Reminder message together
   const handleShareSingleQrCard = async (customer: CustomerDue) => {
-    if (!settings.upiId?.trim() || customer.dueAmount <= 0) return;
+    const cleanUpi = (settings.upiId || '').trim();
+    if (!cleanUpi || customer.dueAmount <= 0) return;
     setIsSharingQrCard(true);
     try {
       const message = generatePoliteMessage(customer);
@@ -469,11 +461,11 @@ ${storeName}`;
         ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
         : `https://wa.me/?text=${encodeURIComponent(message)}`;
 
-      const card = await generateDueQrCardPng({
+      const card = generateDueQrCardPngSync({
         storeName,
         customerName: customer.name,
         amount: customer.dueAmount,
-        vpa: settings.upiId.trim(),
+        vpa: cleanUpi,
         currencySymbol: sym,
       });
 
@@ -487,10 +479,28 @@ ${storeName}`;
         title: `${storeName} - ${customer.name} Due QR`,
         text: message,
         whatsappUrl,
+        amount: customer.dueAmount,
+        currencySymbol: sym,
+        customerName: customer.name,
+        upiId: cleanUpi,
       });
     } finally {
       setIsSharingQrCard(false);
     }
+  };
+
+  // Handle direct WhatsApp launch (automatically attaches QR Code image when enabled & UPI set)
+  const handleSendWhatsApp = (customer: CustomerDue) => {
+    if (includePayLinkAndQr && settings.upiId?.trim() && customer.dueAmount > 0) {
+      void handleShareSingleQrCard(customer);
+      return;
+    }
+    const message = generatePoliteMessage(customer);
+    const cleanPhone = formatIndianWhatsAppPhone(customer.phone || '');
+    const url = cleanPhone
+      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
+      : `https://wa.me/?text=${encodeURIComponent(message)}`;
+    window.open(url, '_blank');
   };
 
   // Handle Copy Message
@@ -1060,7 +1070,7 @@ ${storeName}`;
                 />
               </span>
               <span className="text-[11px] font-bold text-stone-800">
-                {isBn ? 'মেসেজে Payment Link ও QR কোড যুক্ত করুন' : 'Include UPI Payment Link & QR'}
+                {isBn ? 'মেসেজে QR কোডের ছবি যুক্ত করুন (লিংক নয়)' : 'Include UPI QR Code Image'}
               </span>
             </button>
 
@@ -1071,7 +1081,7 @@ ${storeName}`;
                 </span>
               ) : (
                 <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg">
-                  {isBn ? '⚠️ লিংক পেতে সেটিংসে UPI ID দিন' : '⚠️ Add UPI ID in Settings'}
+                  {isBn ? '⚠️ QR পেতে সেটিংসে UPI ID দিন' : '⚠️ Add UPI ID in Settings'}
                 </span>
               )
             )}

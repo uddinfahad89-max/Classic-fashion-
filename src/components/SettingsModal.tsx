@@ -471,24 +471,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   : '💡 Like Vyapar app: If set, bills with Due (বাকি) will automatically print a dynamic UPI QR Code for instant scan & pay.'}
               </p>
 
-              {/* Optional Toggle: Attach Due Payment Link & QR Code with WhatsApp Bill/Due Reminders */}
+              {/* Optional Toggle: Attach Due UPI QR Code Image with WhatsApp Bill/Due Reminders */}
               <div className="mt-2.5 p-2.5 bg-emerald-50/70 rounded-xl border border-emerald-200 flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <div className="text-[11px] font-bold text-stone-900">
                     {isBn
-                      ? 'হোয়াটসঅ্যাপ বাকি বিলে Payment Link ও QR যুক্ত করুন'
-                      : 'Attach Payment Link & QR with WhatsApp Due Bills'}
+                      ? 'হোয়াটসঅ্যাপ বাকি বিলে QR কোড ছবি যুক্ত করুন'
+                      : 'Attach UPI QR Code Image with WhatsApp Due Bills'}
                   </div>
                   <div className="text-[10px] text-stone-600 leading-tight mt-0.5">
                     {isBn
-                      ? 'বাকি (Due) থাকলে হোয়াটসঅ্যাপ মেসেজে সরাসরি পেমেন্ট লিংক ও QR কার্ড অপশন দেখাবে'
-                      : 'Automatically includes clickable UPI Pay Link & shareable QR card when balance is due'}
+                      ? 'বাকি (Due) থাকলে বিলের সাথে সরাসরি স্ক্যানযোগ্য QR কোডের ছবি শেয়ার হবে (কোনো লিংক নয়)'
+                      : 'Shares a scannable UPI QR Code image card together with the WhatsApp bill when balance is due'}
                   </div>
                   {(form.attachDuePaymentLinkAndQr ?? true) && !form.upiId?.trim() && (
                     <div className="text-[10px] text-amber-700 font-bold mt-1">
                       {isBn
-                        ? '⚠️ লিংক ও QR কাজ করতে উপরে আপনার UPI ID লিখুন।'
-                        : '⚠️ Enter your UPI ID above to enable the payment link & QR.'}
+                        ? '⚠️ QR কোড তৈরি করতে উপরে আপনার UPI ID লিখুন।'
+                        : '⚠️ Enter your UPI ID above to generate the QR Code.'}
                     </div>
                   )}
                 </div>

@@ -47,65 +47,41 @@ export function buildUpiUri(params: {
   return uri;
 }
 
-/**
- * Builds an HTTPS clickable Payment Page URL (/pay?...) hosted by this server
- * so WhatsApp makes the link clickable and renders both a 1-tap UPI Pay button and QR Code.
- */
-export function buildDuePaymentPageUrl(params: {
-  vpa: string;
-  payeeName: string;
-  amount: number;
-  invoiceNo?: string | number;
-  customerName?: string;
-  note?: string;
-  currencySymbol?: string;
-  baseUrl?: string;
-}): string {
-  const origin =
-    params.baseUrl ||
-    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
-  const cleanVpa = params.vpa.trim();
-  if (!origin || !cleanVpa) return '';
-
-  const qs = new URLSearchParams();
-  qs.set('pa', cleanVpa);
-  qs.set('pn', (params.payeeName || 'Store').trim().slice(0, 60));
-  if (params.amount > 0) {
-    qs.set('am', params.amount.toFixed(2));
-  }
-  if (params.invoiceNo !== undefined && String(params.invoiceNo).trim()) {
-    qs.set('inv', String(params.invoiceNo).trim().slice(0, 32));
-  }
-  if (params.customerName && params.customerName.trim()) {
-    qs.set('cn', params.customerName.replace(/\*/g, '').trim().slice(0, 50));
-  }
-  if (params.currencySymbol && params.currencySymbol.trim()) {
-    qs.set('cur', params.currencySymbol.trim().slice(0, 8));
-  }
-  if (params.note && params.note.trim()) {
-    qs.set('tn', params.note.trim().slice(0, 60));
-  }
-  return `${origin}/pay?${qs.toString()}`;
-}
-
 export interface GeneratedQrCardResult {
   file: File;
+  blob: Blob;
   dataUrl: string;
   filename: string;
 }
 
 /**
- * Generates a high-resolution, print-clean PNG Payment Card (Shop Name + Due Amount + Scannable UPI QR + UPI ID)
- * suitable for sharing directly on WhatsApp or downloading.
+ * Renders a crisp, high-contrast scannable UPI QR Payment Card onto canvas synchronously
+ * using QRCode.create() so mobile Web Share API keeps its direct user-tap activation.
  */
-export async function generateDueQrCardPng(params: {
+function dataUrlToPngBlob(dataUrl: string): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  const binStr = atob(base64);
+  const len = binStr.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'image/png' });
+}
+
+/**
+ * Synchronously renders a crisp, high-contrast scannable UPI QR Payment Card PNG
+ * so navigator.share({ files }) executes inside the exact user tap stack without async gesture loss.
+ */
+export function generateDueQrCardPngSync(params: {
   storeName: string;
   customerName?: string;
   invoiceNo?: string | number;
   amount: number;
   vpa: string;
   currencySymbol?: string;
-}): Promise<GeneratedQrCardResult | null> {
+}): GeneratedQrCardResult | null {
   try {
     const cleanVpa = params.vpa.trim();
     if (!cleanVpa || params.amount <= 0) return null;
@@ -123,19 +99,8 @@ export async function generateDueQrCardPng(params: {
       note: params.invoiceNo ? `Due Bill #${params.invoiceNo}` : `Due Payment`,
     });
 
-    const qrDataUrl = await QRCode.toDataURL(upiUri, {
-      width: 360,
-      margin: 2,
-      color: { dark: '#0f172a', light: '#ffffff' },
-      errorCorrectionLevel: 'M',
-    });
-
-    const qrImage = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = reject;
-      img.src = qrDataUrl;
-    });
+    const qrMatrix = QRCode.create(upiUri, { errorCorrectionLevel: 'M' });
+    const moduleCount = qrMatrix.modules.size;
 
     const canvas = document.createElement('canvas');
     canvas.width = 640;
@@ -159,19 +124,19 @@ export async function generateDueQrCardPng(params: {
     ctx.fillStyle = '#a7f3d0';
     ctx.font = 'bold 20px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('UPI DUE PAYMENT QR', canvas.width / 2, 54);
+    ctx.fillText('SCAN & PAY REMAINING DUE', canvas.width / 2, 54);
 
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 34px sans-serif';
     ctx.fillText(cleanStore.slice(0, 28), canvas.width / 2, 104);
 
-    // Customer & Invoice meta pill line
-    ctx.fillStyle = '#475569';
+    // Customer & Invoice line
+    ctx.fillStyle = '#334155';
     ctx.font = 'bold 22px sans-serif';
     const metaText = [cleanCustomer, invLabel].filter(Boolean).join('  •  ');
     ctx.fillText(metaText.slice(0, 42), canvas.width / 2, 182);
 
-    // Due Amount box
+    // Remaining Due box
     ctx.fillStyle = '#fff1f2';
     ctx.fillRect(60, 206, canvas.width - 120, 96);
     ctx.strokeStyle = '#fecdd3';
@@ -186,11 +151,35 @@ export async function generateDueQrCardPng(params: {
     ctx.font = 'bold 42px monospace';
     ctx.fillText(`${sym}${params.amount.toFixed(2)}`, canvas.width / 2, 286);
 
-    // QR frame
+    // QR Code outer frame
+    const frameX = 130;
+    const frameY = 324;
+    const frameSize = 380;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(frameX, frameY, frameSize, frameSize);
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = 3;
-    ctx.strokeRect(130, 324, 380, 380);
-    ctx.drawImage(qrImage, 140, 334, 360, 360);
+    ctx.strokeRect(frameX, frameY, frameSize, frameSize);
+
+    // Draw QR modules crisp with quiet zone
+    const qrDrawArea = 340;
+    const qrStartX = frameX + (frameSize - qrDrawArea) / 2;
+    const qrStartY = frameY + (frameSize - qrDrawArea) / 2;
+    const cellSize = qrDrawArea / moduleCount;
+
+    ctx.fillStyle = '#0f172a';
+    for (let r = 0; r < moduleCount; r++) {
+      for (let c = 0; c < moduleCount; c++) {
+        if (qrMatrix.modules.get(r, c)) {
+          ctx.fillRect(
+            Math.floor(qrStartX + c * cellSize),
+            Math.floor(qrStartY + r * cellSize),
+            Math.ceil(cellSize),
+            Math.ceil(cellSize)
+          );
+        }
+      }
+    }
 
     // UPI ID footer
     ctx.fillStyle = '#0f172a';
@@ -202,8 +191,7 @@ export async function generateDueQrCardPng(params: {
     ctx.fillText('Scan with GPay, PhonePe, Paytm or any UPI App', canvas.width / 2, 784);
 
     const dataUrl = canvas.toDataURL('image/png');
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-    if (!blob) return null;
+    const blob = dataUrlToPngBlob(dataUrl);
 
     const safeTag = (params.invoiceNo || cleanCustomer || 'Due')
       .toString()
@@ -211,60 +199,89 @@ export async function generateDueQrCardPng(params: {
     const filename = `Payment_QR_${safeTag}.png`;
     const file = new File([blob], filename, { type: 'image/png' });
 
-    return { file, dataUrl, filename };
+    return { file, blob, dataUrl, filename };
   } catch (err) {
     console.error('Error generating QR payment card:', err);
     return null;
   }
 }
 
+export async function generateDueQrCardPng(params: {
+  storeName: string;
+  customerName?: string;
+  invoiceNo?: string | number;
+  amount: number;
+  vpa: string;
+  currencySymbol?: string;
+}): Promise<GeneratedQrCardResult | null> {
+  return generateDueQrCardPngSync(params);
+}
+
+export interface QrShareFallbackEventDetail {
+  card: GeneratedQrCardResult;
+  title: string;
+  text: string;
+  whatsappUrl: string;
+  amount: number;
+  currencySymbol: string;
+  customerName?: string;
+  upiId: string;
+}
+
+export const QR_SHARE_MODAL_EVENT = 'pos:open-qr-share-modal';
+
 /**
- * Shares the generated QR Payment Card PNG along with bill/due message via Web Share API
- * (allowing WhatsApp to receive both the QR image and text + clickable pay link together),
- * or falls back cleanly to downloading the QR PNG + opening the WhatsApp link.
+ * Shares the generated QR Payment Card PNG together with the bill/due message via native Web Share API
+ * (directly attaching the QR Code image + caption inside WhatsApp on Android/iOS).
+ * If native file sharing is unavailable (e.g. Desktop browser or iframe), opens the in-app QR Image Share Modal
+ * instead of silently dropping the QR code or sending a URL link.
  */
 export async function shareQrCardWithWhatsAppFallback(params: {
   card: GeneratedQrCardResult;
   title: string;
   text: string;
   whatsappUrl: string;
-}): Promise<'shared' | 'downloaded_and_opened'> {
+  amount: number;
+  currencySymbol?: string;
+  customerName?: string;
+  upiId: string;
+}): Promise<'shared' | 'modal_opened'> {
   const nav = typeof navigator !== 'undefined' ? navigator : undefined;
-  if (nav && typeof nav.canShare === 'function' && nav.canShare({ files: [params.card.file] })) {
+  if (nav && typeof nav.share === 'function' && typeof nav.canShare === 'function') {
     try {
-      await nav.share({
-        files: [params.card.file],
-        title: params.title,
-        text: params.text,
-      });
-      return 'shared';
+      if (nav.canShare({ files: [params.card.file] })) {
+        await nav.share({
+          files: [params.card.file],
+          title: params.title,
+          text: params.text,
+        });
+        return 'shared';
+      }
     } catch (err: any) {
-      // If user explicitly dismissed native share sheet, don't force-open popup
       if (err?.name === 'AbortError') {
         return 'shared';
       }
     }
   }
 
-  // Fallback: Download crisp QR PNG + open WhatsApp URL cleanly
-  try {
-    const dlLink = document.createElement('a');
-    dlLink.href = params.card.dataUrl;
-    dlLink.download = params.card.filename;
-    document.body.appendChild(dlLink);
-    dlLink.click();
-    document.body.removeChild(dlLink);
-  } catch {}
+  // Fallback when file sharing isn't supported directly (e.g., Desktop WhatsApp Web / preview iframe):
+  // Show the crisp QR Code Image Modal with 1-tap Copy Image, Download QR PNG, Share, and Send WhatsApp Text.
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent<QrShareFallbackEventDetail>(QR_SHARE_MODAL_EVENT, {
+        detail: {
+          card: params.card,
+          title: params.title,
+          text: params.text,
+          whatsappUrl: params.whatsappUrl,
+          amount: params.amount,
+          currencySymbol: params.currencySymbol || 'Rs.',
+          customerName: params.customerName,
+          upiId: params.upiId,
+        },
+      })
+    );
+  }
 
-  try {
-    const waLink = document.createElement('a');
-    waLink.href = params.whatsappUrl;
-    waLink.target = '_blank';
-    waLink.rel = 'noopener noreferrer';
-    document.body.appendChild(waLink);
-    waLink.click();
-    document.body.removeChild(waLink);
-  } catch {}
-
-  return 'downloaded_and_opened';
+  return 'modal_opened';
 }

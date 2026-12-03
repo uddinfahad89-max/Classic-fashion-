@@ -146,8 +146,8 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
     }
     setFeedbackMessage(
       language === 'bn'
-        ? '✓ UPI ID সেভ হয়েছে! বাকি বিলে Payment Link ও QR যুক্ত হবে।'
-        : '✓ UPI ID saved! Payment Link & QR enabled for due bills.'
+        ? '✓ UPI ID সেভ হয়েছে! বাকি বিলে QR কোডের ছবি যুক্ত হবে।'
+        : '✓ UPI ID saved! QR Code image enabled for due bills.'
     );
     setTimeout(() => setFeedbackMessage(null), 3500);
   };
@@ -534,18 +534,10 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
     }
     setIsSharingQrCard(true);
     try {
-      const res = await shareInvoiceDueQrCard(effectiveBill, {
+      await shareInvoiceDueQrCard(effectiveBill, {
         ...effectiveSettings,
         attachDuePaymentLinkAndQr: true,
       });
-      if (res === 'downloaded_and_opened') {
-        setFeedbackMessage(
-          language === 'bn'
-            ? '✓ QR কার্ড ডাউনলোড হয়েছে এবং WhatsApp খোলা হয়েছে!'
-            : '✓ QR Card downloaded & WhatsApp opened!'
-        );
-        setTimeout(() => setFeedbackMessage(null), 3500);
-      }
     } finally {
       setIsSharingQrCard(false);
     }
@@ -905,8 +897,8 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
                 </span>
                 <span className="font-bold text-stone-800 text-[11px] sm:text-xs">
                   {language === 'bn'
-                    ? 'বাকি টাকার Payment Link ও QR যুক্ত করুন'
-                    : 'Attach Due Payment Link & QR'}
+                    ? 'বাকি টাকার QR কোড ছবি যুক্ত করুন (লিংক নয়)'
+                    : 'Attach Due UPI QR Code Image'}
                 </span>
               </button>
 
@@ -957,11 +949,15 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
           <button
             type="button"
             onClick={handleWhatsAppShare}
-            className="flex-1 min-w-[140px] max-w-[200px] min-h-[42px] py-2.5 px-3.5 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] active:bg-[#1caa51] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-md active:scale-95 whitespace-nowrap shrink-0"
-            title={language === 'bn' ? 'হোয়াটসঅ্যাপে বিল পাঠান' : 'Send WhatsApp Bill'}
+            className="flex-1 min-w-[140px] max-w-[215px] min-h-[42px] py-2.5 px-3.5 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] active:bg-[#1caa51] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-md active:scale-95 whitespace-nowrap shrink-0"
+            title={language === 'bn' ? 'হোয়াটসঅ্যাপে বিল ও QR পাঠান' : 'Send WhatsApp Bill'}
           >
             <Share2 className="w-4 h-4 text-white shrink-0" />
-            <span className="whitespace-nowrap">{language === 'bn' ? 'WhatsApp বিল' : 'WhatsApp Bill'}</span>
+            <span className="whitespace-nowrap">
+              {!isLabelMode && pendingDueForShare > 0 && attachDuePayLink && hasSavedUpi
+                ? (language === 'bn' ? 'WhatsApp বিল (QR সহ)' : 'WhatsApp (With QR)')
+                : (language === 'bn' ? 'WhatsApp বিল' : 'WhatsApp Bill')}
+            </span>
           </button>
 
           {!isLabelMode && pendingDueForShare > 0 && attachDuePayLink && (
@@ -969,14 +965,14 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
               type="button"
               onClick={handleShareQrCard}
               disabled={isSharingQrCard}
-              className="flex-1 min-w-[130px] max-w-[185px] min-h-[42px] py-2.5 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-md active:scale-95 whitespace-nowrap shrink-0 disabled:opacity-60"
-              title={language === 'bn' ? 'QR কোড কার্ড ও পেমেন্ট লিংক শেয়ার করুন' : 'Share QR Card & Pay Link'}
+              className="flex-1 min-w-[120px] max-w-[175px] min-h-[42px] py-2.5 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-md active:scale-95 whitespace-nowrap shrink-0 disabled:opacity-60"
+              title={language === 'bn' ? 'QR কোড কার্ড শেয়ার বা ডাউনলোড করুন' : 'Share or Download QR Card'}
             >
               <QrCode className="w-4 h-4 text-white shrink-0" />
               <span className="whitespace-nowrap">
                 {isSharingQrCard
                   ? (language === 'bn' ? 'তৈরি হচ্ছে...' : 'Preparing...')
-                  : (language === 'bn' ? 'QR + লিংক শেয়ার' : 'Share QR Card')}
+                  : (language === 'bn' ? 'QR ছবি শেয়ার' : 'QR Image')}
               </span>
             </button>
           )}

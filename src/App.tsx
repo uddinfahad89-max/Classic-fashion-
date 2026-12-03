@@ -51,6 +51,7 @@ import { SuperAdminModal } from './components/SuperAdminModal';
 import { RecycleBinModal } from './components/RecycleBinModal';
 import { PurchaseBillUploadModal } from './components/PurchaseBillUploadModal';
 import { RemoteScannerModal } from './components/RemoteScannerModal';
+import { WhatsAppQrShareModal } from './components/WhatsAppQrShareModal';
 import {
   getOrCreateTabletRoomCode,
   normalizeScannerRoomCode,
@@ -3774,6 +3775,9 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Fallback QR Code Image Share Modal (Desktop / iframe when direct OS file share isn't available) */}
+      <WhatsAppQrShareModal language={language} />
     </div>
   );
 }

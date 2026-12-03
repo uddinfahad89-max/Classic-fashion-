@@ -1,7 +1,6 @@
 import { BillInvoice, ThermalPrinterSettings } from '../types';
 import {
-  buildDuePaymentPageUrl,
-  generateDueQrCardPng,
+  generateDueQrCardPngSync,
   shareQrCardWithWhatsAppFallback,
 } from './qrCode';
 
@@ -42,8 +41,8 @@ export function formatWhatsAppPhoneDigits(rawPhone?: string): string {
 }
 
 /**
- * Builds a clean clickable HTTPS payment link + UPI ID block for WhatsApp messages
- * whenever there is a remaining due amount and store UPI ID is configured.
+ * Builds clean WhatsApp due-payment details (without any long URL link)
+ * to accompany the attached UPI QR Code PNG image.
  */
 export function buildDuePaymentWhatsAppSection(params: {
   upiId?: string;
@@ -60,26 +59,14 @@ export function buildDuePaymentWhatsAppSection(params: {
     return { text: '', payUrl: '' };
   }
 
-  const effectiveStore = (params.storeName || '').trim() || 'Our Store';
   const sym = params.currencySymbol || 'Rs.';
-  const payUrl = buildDuePaymentPageUrl({
-    vpa: cleanUpi,
-    payeeName: effectiveStore,
-    amount: amt,
-    invoiceNo: params.invoiceNo,
-    customerName: params.customerName,
-    currencySymbol: sym,
-    note: params.note,
-  });
+  const text =
+    `💳 *Pay Remaining Due (বাকি পরিশোধ):* ${sym}${amt.toFixed(0)}\n` +
+    `📲 *UPI ID:* ${cleanUpi}\n` +
+    `📷 *(উপরের QR কোড স্ক্যান করে পেমেন্ট করুন)*\n` +
+    `----------------------------------\n`;
 
-  let text = `💳 *Pay Remaining Due (বাকি পরিশোধ):* ${sym}${amt.toFixed(0)}\n` +
-             `📲 *UPI ID:* ${cleanUpi}\n`;
-  if (payUrl) {
-    text += `🔗 *Pay Now / QR Code:* ${payUrl}\n`;
-  }
-  text += `----------------------------------\n`;
-
-  return { text, payUrl };
+  return { text, payUrl: '' };
 }
 
 export function buildWhatsAppBillPayload({
@@ -218,7 +205,6 @@ export function buildWhatsAppBillPayload({
     ? prevBal + currentBillDue
     : currentBillDue;
 
-  let payUrl = '';
   if (includeDuePayLink && pendingDueAmount > 0 && upiId && upiId.trim()) {
     const paySection = buildDuePaymentWhatsAppSection({
       upiId: upiId.trim(),
@@ -230,7 +216,6 @@ export function buildWhatsAppBillPayload({
     });
     if (paySection.text) {
       message += paySection.text;
-      payUrl = paySection.payUrl;
     }
   }
 
@@ -242,10 +227,10 @@ export function buildWhatsAppBillPayload({
     ? `https://wa.me/${formattedPhone}?text=${encodedMessage}`
     : `https://wa.me/?text=${encodedMessage}`;
 
-  return { message, whatsappUrl, pendingDueAmount, payUrl };
+  return { message, whatsappUrl, pendingDueAmount, payUrl: '' };
 }
 
-function openExternalUrlSafe(url: string) {
+export function openExternalUrlSafe(url: string) {
   try {
     const a = document.createElement('a');
     a.href = url;
@@ -264,13 +249,43 @@ function openExternalUrlSafe(url: string) {
 }
 
 /**
- * Generates and triggers WhatsApp bill sharing with clear subtotal, discount, total, advance paid, due balance,
- * and optional UPI Payment Link & QR Code page when there is a remaining due.
+ * Generates and sends the WhatsApp bill.
+ * When there is a remaining due, UPI ID is set, and QR attachment is enabled,
+ * it automatically shares the actual QR Code PNG image together with the bill caption text (no URL links).
  */
 export function sendWhatsAppBill(params: SendWhatsAppBillParams): string {
-  const { whatsappUrl } = buildWhatsAppBillPayload(params);
-  openExternalUrlSafe(whatsappUrl);
-  return whatsappUrl;
+  const payload = buildWhatsAppBillPayload(params);
+  const cleanUpi = (params.upiId || '').trim();
+
+  if (params.includeDuePayLink !== false && payload.pendingDueAmount > 0 && cleanUpi) {
+    // Synchronously generate QR PNG card + invoke share inside exact tap stack (zero URL link)
+    const card = generateDueQrCardPngSync({
+      storeName: params.storeName || 'Our Store',
+      customerName: params.customerName,
+      invoiceNo: params.invoiceNo,
+      amount: payload.pendingDueAmount,
+      vpa: cleanUpi,
+      currencySymbol: params.currencySymbol,
+    });
+    if (!card) {
+      openExternalUrlSafe(payload.whatsappUrl);
+      return payload.whatsappUrl;
+    }
+    void shareQrCardWithWhatsAppFallback({
+      card,
+      title: `${params.storeName || 'Store'} - Payment QR (#${params.invoiceNo || ''})`,
+      text: payload.message,
+      whatsappUrl: payload.whatsappUrl,
+      amount: payload.pendingDueAmount,
+      currencySymbol: params.currencySymbol || 'Rs.',
+      customerName: params.customerName,
+      upiId: cleanUpi,
+    });
+    return payload.whatsappUrl;
+  }
+
+  openExternalUrlSafe(payload.whatsappUrl);
+  return payload.whatsappUrl;
 }
 
 export function extractInvoiceWhatsAppParams(
@@ -345,6 +360,7 @@ export function extractInvoiceWhatsAppParams(
 
 /**
  * Convenience helper to send WhatsApp bill directly from a BillInvoice object
+ * (Automatically shares QR Code PNG image + bill text when due & QR enabled)
  */
 export function sendWhatsAppBillForInvoice(
   bill: BillInvoice,
@@ -356,12 +372,12 @@ export function sendWhatsAppBillForInvoice(
 
 /**
  * Generates a scannable QR Payment Card PNG for the pending due of an invoice and shares it
- * together with the WhatsApp bill text + clickable payment link.
+ * together with the WhatsApp bill text.
  */
 export async function shareInvoiceDueQrCard(
   bill: BillInvoice,
   settings?: ThermalPrinterSettings
-): Promise<'shared' | 'downloaded_and_opened' | 'no_upi_or_due'> {
+): Promise<'shared' | 'modal_opened' | 'no_upi_or_due'> {
   const params = extractInvoiceWhatsAppParams(bill, settings, { includeDuePayLink: true });
   const payload = buildWhatsAppBillPayload(params);
   const cleanUpi = (settings?.upiId || '').trim();
@@ -370,7 +386,7 @@ export async function shareInvoiceDueQrCard(
     return 'no_upi_or_due';
   }
 
-  const card = await generateDueQrCardPng({
+  const card = generateDueQrCardPngSync({
     storeName: params.storeName || 'Our Store',
     customerName: params.customerName,
     invoiceNo: params.invoiceNo,
@@ -381,7 +397,7 @@ export async function shareInvoiceDueQrCard(
 
   if (!card) {
     openExternalUrlSafe(payload.whatsappUrl);
-    return 'downloaded_and_opened';
+    return 'modal_opened';
   }
 
   return await shareQrCardWithWhatsAppFallback({
@@ -389,5 +405,9 @@ export async function shareInvoiceDueQrCard(
     title: `${params.storeName || 'Store'} - Payment QR (#${params.invoiceNo || ''})`,
     text: payload.message,
     whatsappUrl: payload.whatsappUrl,
+    amount: payload.pendingDueAmount,
+    currencySymbol: params.currencySymbol || 'Rs.',
+    customerName: params.customerName,
+    upiId: cleanUpi,
   });
 }
