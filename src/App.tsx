@@ -430,7 +430,7 @@ export default function App() {
                 if (Array.isArray(serverVault.cashEntries)) setCashEntries(storageService.getCashEntries());
                 if (Array.isArray(serverVault.customerDues)) setCustomerDues(storageService.getCustomerDues());
                 if (Array.isArray(serverVault.purchaseTrips)) setPurchaseTrips(storageService.getPurchaseTrips());
-                if (serverVault.settings) setSettings(serverVault.settings);
+                if (serverVault.settings) setSettings(storageService.getSettings());
                 storageService.setLocalLastActive(Number(serverVault.lastActive) || Date.now());
               }
             }

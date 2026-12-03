@@ -139,7 +139,13 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
   // All manual cash entries in selected month (excluding POS mirror rows to avoid double counting)
   const monthlyEntries = useMemo(() => {
     return entries
-      .filter((e) => !e.note?.startsWith('POS ') && isInSelectedMonth(e.timestamp))
+      .filter(
+        (e) =>
+          !e.note?.startsWith('POS ') &&
+          !e.note?.startsWith('Advance/Part ') &&
+          !e.note?.startsWith('Advance on Sale #') &&
+          isInSelectedMonth(e.timestamp)
+      )
       .sort((a, b) => b.timestamp - a.timestamp);
   }, [entries, parsedYM]);
 

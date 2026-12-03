@@ -35,9 +35,12 @@ import {
   Layers,
   Radio,
   ExternalLink,
+  QrCode,
 } from 'lucide-react';
 import { CustomerDue, Language, ThermalPrinterSettings } from '../types';
 import { useBackHandler } from '../utils/useBackHandler';
+import { buildDuePaymentWhatsAppSection } from '../utils/whatsappHelper';
+import { generateDueQrCardPng, shareQrCardWithWhatsAppFallback } from '../utils/qrCode';
 
 export const formatIndianWhatsAppPhone = (rawPhone: string): string => {
   const digits = (rawPhone || '').replace(/[^0-9]/g, '');
@@ -145,6 +148,16 @@ export const WhatsAppDueAssistantModal: React.FC<WhatsAppDueAssistantModalProps>
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
+
+  // Optional UPI Payment Link & QR Code attachment toggle
+  const [includePayLinkAndQr, setIncludePayLinkAndQr] = useState<boolean>(
+    () => settings.attachDuePaymentLinkAndQr !== false
+  );
+  const [isSharingQrCard, setIsSharingQrCard] = useState<boolean>(false);
+
+  useEffect(() => {
+    setIncludePayLinkAndQr(settings.attachDuePaymentLinkAndQr !== false);
+  }, [settings.attachDuePaymentLinkAndQr]);
 
   useBackHandler('whatsAppDueAssistantModal', isOpen, () => {
     onClose();
@@ -393,21 +406,43 @@ Thank you,
 ${storeName}`;
   };
 
+  const appendPayLinkIfEnabled = (baseMsg: string, customer: CustomerDue): string => {
+    if (
+      !includePayLinkAndQr ||
+      !settings.upiId?.trim() ||
+      customer.dueAmount <= 0 ||
+      baseMsg.includes('/pay?pa=')
+    ) {
+      return baseMsg;
+    }
+    const paySection = buildDuePaymentWhatsAppSection({
+      upiId: settings.upiId.trim(),
+      storeName,
+      amount: customer.dueAmount,
+      customerName: customer.name,
+      currencySymbol: sym,
+      note: `Due Payment - ${customer.name}`,
+    });
+    if (!paySection.text) return baseMsg;
+    return `${baseMsg.trimEnd()}\n\n${paySection.text.trim()}`;
+  };
+
   // Generate polite, respectful due reminder text
   const generatePoliteMessage = (customer: CustomerDue): string => {
     const customKey = `${customer.id}-${messageLang}-${scenario}-${destination}`;
     if (customizedMessages[customKey]) {
-      return customizedMessages[customKey];
+      return appendPayLinkIfEnabled(customizedMessages[customKey], customer);
     }
     // If a bulk master template has been edited and active
     if (bulkMasterTemplate.trim()) {
-      return bulkMasterTemplate
+      const templated = bulkMasterTemplate
         .replace(/{name}/g, customer.name)
         .replace(/{amount}/g, `${sym}${customer.dueAmount.toFixed(2)}`)
         .replace(/{destination}/g, getDestinationLabel(destination, messageLang))
         .replace(/{storeName}/g, storeName);
+      return appendPayLinkIfEnabled(templated, customer);
     }
-    return getTemplateMessage(customer, messageLang, scenario, destination);
+    return appendPayLinkIfEnabled(getTemplateMessage(customer, messageLang, scenario, destination), customer);
   };
 
   const currentSingleMessage = activeCustomer ? generatePoliteMessage(activeCustomer) : '';
@@ -421,6 +456,41 @@ ${storeName}`;
       ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
       : `https://wa.me/?text=${encodeURIComponent(message)}`;
     window.open(url, '_blank');
+  };
+
+  // Share QR Payment Card PNG + Reminder message together
+  const handleShareSingleQrCard = async (customer: CustomerDue) => {
+    if (!settings.upiId?.trim() || customer.dueAmount <= 0) return;
+    setIsSharingQrCard(true);
+    try {
+      const message = generatePoliteMessage(customer);
+      const cleanPhone = formatIndianWhatsAppPhone(customer.phone || '');
+      const whatsappUrl = cleanPhone
+        ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
+        : `https://wa.me/?text=${encodeURIComponent(message)}`;
+
+      const card = await generateDueQrCardPng({
+        storeName,
+        customerName: customer.name,
+        amount: customer.dueAmount,
+        vpa: settings.upiId.trim(),
+        currencySymbol: sym,
+      });
+
+      if (!card) {
+        window.open(whatsappUrl, '_blank');
+        return;
+      }
+
+      await shareQrCardWithWhatsAppFallback({
+        card,
+        title: `${storeName} - ${customer.name} Due QR`,
+        text: message,
+        whatsappUrl,
+      });
+    } finally {
+      setIsSharingQrCard(false);
+    }
   };
 
   // Handle Copy Message
@@ -970,6 +1040,42 @@ ${storeName}`;
               </button>
             </div>
           )}
+
+          {/* Optional Toggle: Attach Payment Link & QR Code */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-stone-200/70">
+            <button
+              type="button"
+              onClick={() => setIncludePayLinkAndQr((prev) => !prev)}
+              className="flex items-center gap-2 cursor-pointer text-left"
+            >
+              <span
+                className={`w-9 h-5 rounded-full transition-colors flex items-center px-0.5 shrink-0 ${
+                  includePayLinkAndQr ? 'bg-emerald-600' : 'bg-stone-300'
+                }`}
+              >
+                <span
+                  className={`w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
+                    includePayLinkAndQr ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+              <span className="text-[11px] font-bold text-stone-800">
+                {isBn ? 'মেসেজে Payment Link ও QR কোড যুক্ত করুন' : 'Include UPI Payment Link & QR'}
+              </span>
+            </button>
+
+            {includePayLinkAndQr && (
+              settings.upiId?.trim() ? (
+                <span className="text-[10px] font-mono font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">
+                  UPI: {settings.upiId}
+                </span>
+              ) : (
+                <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg">
+                  {isBn ? '⚠️ লিংক পেতে সেটিংসে UPI ID দিন' : '⚠️ Add UPI ID in Settings'}
+                </span>
+              )
+            )}
+          </div>
         </div>
 
         {/* Content Body */}
@@ -1136,21 +1242,37 @@ ${storeName}`;
                       )}
                     </div>
 
-                    {/* Action Buttons: Direct WhatsApp Send + Copy */}
-                    <div className="grid grid-cols-2 gap-2 pt-1">
+                    {/* Action Buttons: Direct WhatsApp Send, QR Card Share + Copy */}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() => handleSendWhatsApp(activeCustomer)}
-                        className="w-full py-3 px-3 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all"
+                        className="flex-1 min-w-[160px] py-3 px-3 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all whitespace-nowrap"
                       >
-                        <Send className="w-4 h-4 stroke-[2.5]" />
-                        <span>{isBn ? '💬 হোয়াটসঅ্যাপে সরাসরি পাঠান' : 'Send WhatsApp Message'}</span>
+                        <Send className="w-4 h-4 stroke-[2.5] shrink-0" />
+                        <span>{isBn ? '💬 হোয়াটসঅ্যাপে সরাসরি পাঠান' : 'Send WhatsApp'}</span>
                       </button>
+
+                      {includePayLinkAndQr && settings.upiId?.trim() && activeCustomer.dueAmount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleShareSingleQrCard(activeCustomer)}
+                          disabled={isSharingQrCard}
+                          className="py-3 px-3.5 bg-teal-700 hover:bg-teal-600 active:scale-95 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all whitespace-nowrap disabled:opacity-60"
+                        >
+                          <QrCode className="w-4 h-4 shrink-0" />
+                          <span>
+                            {isSharingQrCard
+                              ? (isBn ? 'তৈরি হচ্ছে...' : 'Preparing...')
+                              : (isBn ? 'QR কার্ড শেয়ার' : 'Share QR Card')}
+                          </span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
                         onClick={() => handleCopyMessage(activeCustomer)}
-                        className={`w-full py-3 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all border ${
+                        className={`py-3 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all border whitespace-nowrap ${
                           copiedId === activeCustomer.id
                             ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                             : 'bg-stone-100 hover:bg-stone-200 text-stone-800 border-stone-300'
@@ -1159,12 +1281,12 @@ ${storeName}`;
                         {copiedId === activeCustomer.id ? (
                           <>
                             <Check className="w-4 h-4 text-emerald-700 stroke-[3]" />
-                            <span className="font-black">{isBn ? '✓ মেসেজ কপি হয়েছে!' : '✓ Copied!'}</span>
+                            <span className="font-black">{isBn ? '✓ কপি হয়েছে!' : '✓ Copied!'}</span>
                           </>
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5" />
-                            <span>{isBn ? '📋 মেসেজ কপি করুন' : 'Copy Message'}</span>
+                            <span>{isBn ? 'মেসেজ কপি' : 'Copy'}</span>
                           </>
                         )}
                       </button>

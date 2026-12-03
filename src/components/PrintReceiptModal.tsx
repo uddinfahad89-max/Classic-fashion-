@@ -17,13 +17,14 @@ import {
   MoreVertical,
   Receipt,
   Building2,
+  QrCode,
 } from 'lucide-react';
 import { BillInvoice, ThermalPrinterSettings, BluetoothDeviceInfo, Language, DiscountPrintMode } from '../types';
 import { thermalPrinterService } from '../services/thermalPrinterService';
 import { exportElementAsPdf, exportElementAsImage } from '../utils/exportInvoice';
 import { TaxInvoiceSheet } from './TaxInvoiceSheet';
 import { ProductLabelSheet } from './ProductLabelSheet';
-import { sendWhatsAppBillForInvoice } from '../utils/whatsappHelper';
+import { sendWhatsAppBillForInvoice, shareInvoiceDueQrCard } from '../utils/whatsappHelper';
 import { storageService } from '../services/storageService';
 
 interface PrintReceiptModalProps {
@@ -77,6 +78,22 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
   const [showFooterNoteModal, setShowFooterNoteModal] = useState<boolean>(false);
   const [footerNoteInput, setFooterNoteInput] = useState<string>(() => settings.footerNote || '');
 
+  // Optional Due Payment Link & QR State
+  const [attachDuePayLink, setAttachDuePayLink] = useState<boolean>(
+    () => settings.attachDuePaymentLinkAndQr !== false
+  );
+  const [quickUpiInput, setQuickUpiInput] = useState<string>(() => settings.upiId || '');
+  const [showQuickUpiBox, setShowQuickUpiBox] = useState<boolean>(false);
+  const [isSharingQrCard, setIsSharingQrCard] = useState<boolean>(false);
+
+  useEffect(() => {
+    setAttachDuePayLink(settings.attachDuePaymentLinkAndQr !== false);
+  }, [settings.attachDuePaymentLinkAndQr]);
+
+  useEffect(() => {
+    setQuickUpiInput(settings.upiId || '');
+  }, [settings.upiId]);
+
   useEffect(() => {
     setCurrentFooterNote(settings.footerNote || '');
   }, [settings.footerNote]);
@@ -98,6 +115,41 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
         : '✓ Receipt footer note updated!'
     );
     setTimeout(() => setFeedbackMessage(null), 3000);
+  };
+
+  const handleToggleAttachDuePayLink = () => {
+    const next = !attachDuePayLink;
+    setAttachDuePayLink(next);
+    const updated: ThermalPrinterSettings = {
+      ...settings,
+      attachDuePaymentLinkAndQr: next,
+    };
+    storageService.saveSettings(updated);
+    if (onUpdateSettings) {
+      onUpdateSettings(updated);
+    }
+  };
+
+  const handleSaveQuickUpi = () => {
+    const clean = quickUpiInput.trim();
+    if (!clean) return;
+    const updated: ThermalPrinterSettings = {
+      ...settings,
+      upiId: clean,
+      attachDuePaymentLinkAndQr: true,
+    };
+    storageService.saveSettings(updated);
+    setAttachDuePayLink(true);
+    setShowQuickUpiBox(false);
+    if (onUpdateSettings) {
+      onUpdateSettings(updated);
+    }
+    setFeedbackMessage(
+      language === 'bn'
+        ? '✓ UPI ID সেভ হয়েছে! বাকি বিলে Payment Link ও QR যুক্ত হবে।'
+        : '✓ UPI ID saved! Payment Link & QR enabled for due bills.'
+    );
+    setTimeout(() => setFeedbackMessage(null), 3500);
   };
 
   useEffect(() => {
@@ -434,6 +486,21 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
     }
   };
 
+  // Pending due calculation for optional Payment Link + QR sharing
+  const effectiveBalForShare = estimateMode
+    ? 0
+    : Math.max(0, Number(effectiveBill.balance) || 0);
+  const prevBalForShare =
+    settings.showPreviousBalanceOnBill !== false
+      ? Math.max(0, Number(bill.previousBalance) || 0)
+      : 0;
+  const pendingDueForShare = estimateMode
+    ? 0
+    : prevBalForShare > 0
+    ? prevBalForShare + effectiveBalForShare
+    : effectiveBalForShare;
+  const hasSavedUpi = Boolean((settings.upiId || '').trim());
+
   // 7. WhatsApp Share
   const handleWhatsAppShare = () => {
     if (isLabelMode) {
@@ -454,7 +521,34 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
       return;
     }
 
-    sendWhatsAppBillForInvoice(effectiveBill, effectiveSettings);
+    sendWhatsAppBillForInvoice(effectiveBill, effectiveSettings, {
+      includeDuePayLink: attachDuePayLink,
+    });
+  };
+
+  // 8. Share QR Payment Card PNG + WhatsApp Message
+  const handleShareQrCard = async () => {
+    if (!hasSavedUpi) {
+      setShowQuickUpiBox(true);
+      return;
+    }
+    setIsSharingQrCard(true);
+    try {
+      const res = await shareInvoiceDueQrCard(effectiveBill, {
+        ...effectiveSettings,
+        attachDuePaymentLinkAndQr: true,
+      });
+      if (res === 'downloaded_and_opened') {
+        setFeedbackMessage(
+          language === 'bn'
+            ? '✓ QR কার্ড ডাউনলোড হয়েছে এবং WhatsApp খোলা হয়েছে!'
+            : '✓ QR Card downloaded & WhatsApp opened!'
+        );
+        setTimeout(() => setFeedbackMessage(null), 3500);
+      }
+    } finally {
+      setIsSharingQrCard(false);
+    }
   };
 
   return (
@@ -789,17 +883,103 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
           </div>
         </div>
 
-        {/* 4. Bottom Footer Bar: WhatsApp Bill, Edit & Delete */}
+        {/* 3.5 Optional Due Payment Link & QR Strip (shown only when there is remaining due) */}
+        {!isLabelMode && pendingDueForShare > 0 && (
+          <div className="px-3 py-2 bg-emerald-50/90 border-t border-emerald-200 flex flex-col gap-2 text-xs shrink-0">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleToggleAttachDuePayLink}
+                className="flex items-center gap-2 text-left cursor-pointer min-h-[32px]"
+              >
+                <span
+                  className={`w-9 h-5 rounded-full transition-colors flex items-center px-0.5 shrink-0 ${
+                    attachDuePayLink ? 'bg-emerald-600' : 'bg-stone-300'
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
+                      attachDuePayLink ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </span>
+                <span className="font-bold text-stone-800 text-[11px] sm:text-xs">
+                  {language === 'bn'
+                    ? 'বাকি টাকার Payment Link ও QR যুক্ত করুন'
+                    : 'Attach Due Payment Link & QR'}
+                </span>
+              </button>
+
+              {attachDuePayLink && (
+                hasSavedUpi ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickUpiBox((p) => !p)}
+                    className="text-[10px] font-mono font-bold text-emerald-800 bg-white border border-emerald-300 px-2 py-1 rounded-lg hover:bg-emerald-100 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    UPI: {settings.upiId}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickUpiBox((p) => !p)}
+                    className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2.5 py-1 rounded-lg hover:bg-amber-200 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {language === 'bn' ? '+ UPI ID দিন (QR চালু করতে)' : '+ Set UPI ID'}
+                  </button>
+                )
+              )}
+            </div>
+
+            {showQuickUpiBox && (
+              <div className="flex items-center gap-2 bg-white p-1.5 rounded-xl border border-emerald-300">
+                <input
+                  type="text"
+                  value={quickUpiInput}
+                  onChange={(e) => setQuickUpiInput(e.target.value)}
+                  placeholder="e.g. 9876543210@ybl or shop@okaxis"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-stone-50 border border-stone-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveQuickUpi}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {language === 'bn' ? 'সেভ করুন' : 'Save'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 4. Bottom Footer Bar: WhatsApp Bill, QR Share, Edit & Delete */}
         <div className="p-2.5 sm:p-3 bg-white border-t border-stone-200 flex items-center justify-center gap-2 sm:gap-3 text-xs flex-wrap sm:flex-nowrap">
           <button
             type="button"
             onClick={handleWhatsAppShare}
-            className="flex-1 max-w-[200px] py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] active:bg-[#1caa51] text-white text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all shadow-md active:scale-95"
+            className="flex-1 min-w-[140px] max-w-[200px] min-h-[42px] py-2.5 px-3.5 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] active:bg-[#1caa51] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-md active:scale-95 whitespace-nowrap shrink-0"
             title={language === 'bn' ? 'হোয়াটসঅ্যাপে বিল পাঠান' : 'Send WhatsApp Bill'}
           >
             <Share2 className="w-4 h-4 text-white shrink-0" />
             <span className="whitespace-nowrap">{language === 'bn' ? 'WhatsApp বিল' : 'WhatsApp Bill'}</span>
           </button>
+
+          {!isLabelMode && pendingDueForShare > 0 && attachDuePayLink && (
+            <button
+              type="button"
+              onClick={handleShareQrCard}
+              disabled={isSharingQrCard}
+              className="flex-1 min-w-[130px] max-w-[185px] min-h-[42px] py-2.5 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-md active:scale-95 whitespace-nowrap shrink-0 disabled:opacity-60"
+              title={language === 'bn' ? 'QR কোড কার্ড ও পেমেন্ট লিংক শেয়ার করুন' : 'Share QR Card & Pay Link'}
+            >
+              <QrCode className="w-4 h-4 text-white shrink-0" />
+              <span className="whitespace-nowrap">
+                {isSharingQrCard
+                  ? (language === 'bn' ? 'তৈরি হচ্ছে...' : 'Preparing...')
+                  : (language === 'bn' ? 'QR + লিংক শেয়ার' : 'Share QR Card')}
+              </span>
+            </button>
+          )}
 
           {onEditBill && (
             <button

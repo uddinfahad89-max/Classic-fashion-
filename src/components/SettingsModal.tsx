@@ -470,6 +470,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? '💡 Vyapar অ্যাপের মতো: এটি দিলে যারা বাকি (Due) নিবে তাদের বিলে ও থার্মাল প্রিন্টে অটো QR কোড আসবে, যাতে কাস্টমার স্ক্যান করে পেমেন্ট করতে পারে।'
                   : '💡 Like Vyapar app: If set, bills with Due (বাকি) will automatically print a dynamic UPI QR Code for instant scan & pay.'}
               </p>
+
+              {/* Optional Toggle: Attach Due Payment Link & QR Code with WhatsApp Bill/Due Reminders */}
+              <div className="mt-2.5 p-2.5 bg-emerald-50/70 rounded-xl border border-emerald-200 flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-stone-900">
+                    {isBn
+                      ? 'হোয়াটসঅ্যাপ বাকি বিলে Payment Link ও QR যুক্ত করুন'
+                      : 'Attach Payment Link & QR with WhatsApp Due Bills'}
+                  </div>
+                  <div className="text-[10px] text-stone-600 leading-tight mt-0.5">
+                    {isBn
+                      ? 'বাকি (Due) থাকলে হোয়াটসঅ্যাপ মেসেজে সরাসরি পেমেন্ট লিংক ও QR কার্ড অপশন দেখাবে'
+                      : 'Automatically includes clickable UPI Pay Link & shareable QR card when balance is due'}
+                  </div>
+                  {(form.attachDuePaymentLinkAndQr ?? true) && !form.upiId?.trim() && (
+                    <div className="text-[10px] text-amber-700 font-bold mt-1">
+                      {isBn
+                        ? '⚠️ লিংক ও QR কাজ করতে উপরে আপনার UPI ID লিখুন।'
+                        : '⚠️ Enter your UPI ID above to enable the payment link & QR.'}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={form.attachDuePaymentLinkAndQr !== false}
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      attachDuePaymentLinkAndQr: form.attachDuePaymentLinkAndQr === false ? true : false,
+                    })
+                  }
+                  className={`w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 flex items-center px-0.5 ${
+                    form.attachDuePaymentLinkAndQr !== false ? 'bg-emerald-600' : 'bg-stone-300'
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                      form.attachDuePaymentLinkAndQr !== false ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
           </div>
 
           {/* Invoice Number Formatting & Sequence */}

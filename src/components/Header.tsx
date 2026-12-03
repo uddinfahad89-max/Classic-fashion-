@@ -779,7 +779,7 @@ export const Header: React.FC<HeaderProps> = ({
             {isTopMoreMenuOpen && (
               <div
                 id="header-top-3dots-dropdown"
-                className="absolute right-0 top-11 w-64 bg-white rounded-2xl shadow-2xl border border-stone-200 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-150 divide-y divide-stone-100"
+                className="absolute right-0 top-11 w-64 max-h-[78vh] overflow-y-auto bg-white rounded-2xl shadow-2xl border border-stone-200 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-150 divide-y divide-stone-100"
               >
                 {/* 1. Recycle Bin - Prominent Top Item with Badge */}
                 <div className="p-1">

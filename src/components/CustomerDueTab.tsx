@@ -34,6 +34,7 @@ import { KhatabookEntryModal, KhatabookEntryPayload } from './KhatabookEntryModa
 import { useBackHandler } from '../utils/useBackHandler';
 import { ExcelDueImportModal, ParsedDueRow } from './ExcelDueImportModal';
 import { WhatsAppDueAssistantModal, formatIndianWhatsAppPhone } from './WhatsAppDueAssistantModal';
+import { buildDuePaymentWhatsAppSection } from '../utils/whatsappHelper';
 
 interface CustomerDueTabProps {
   dues: CustomerDue[];
@@ -501,6 +502,24 @@ export const CustomerDueTab: React.FC<CustomerDueTabProps> = ({
         : `Dear ${customer.name}, gentle reminder regarding your pending due balance of ${sym}${customer.dueAmount.toFixed(
             2
           )} at ${store}. Please settle at your earliest convenience. Thank you!`;
+
+      if (
+        settings.attachDuePaymentLinkAndQr !== false &&
+        settings.upiId?.trim() &&
+        customer.dueAmount > 0
+      ) {
+        const paySection = buildDuePaymentWhatsAppSection({
+          upiId: settings.upiId.trim(),
+          storeName: store,
+          amount: customer.dueAmount,
+          customerName: customer.name,
+          currencySymbol: sym,
+          note: `Due Payment - ${customer.name}`,
+        });
+        if (paySection.text) {
+          message += `\n\n${paySection.text.trim()}`;
+        }
+      }
     }
 
     const url = cleanPhone

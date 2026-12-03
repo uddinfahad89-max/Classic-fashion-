@@ -428,6 +428,7 @@ export interface ThermalPrinterSettings {
   autoOpenReceiptAfterBill?: boolean;
   showPreviousBalanceOnBill?: boolean;
   showInvoicesInDaybook?: boolean;
+  attachDuePaymentLinkAndQr?: boolean;
   autoDeleteRecycleBin90Days?: boolean;
   // GST Settings (Optional)
   storeGstin?: string;

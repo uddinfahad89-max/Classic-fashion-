@@ -5,6 +5,7 @@ import fs from 'fs';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
+import QRCode from 'qrcode';
 
 const app = express();
 
@@ -1223,6 +1224,201 @@ app.get('/api/remote-scan/poll', (req, res) => {
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Poll failed' });
   }
+});
+
+// ----------------- DUE PAYMENT PAGE (/pay) & QR IMAGE (/api/pay-qr.png) -----------------
+
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeUpiVpa(raw: unknown): string {
+  const clean = String(raw || '').trim();
+  // Valid UPI VPA format: local@handle (letters, digits, dot, underscore, hyphen, @)
+  if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(clean)) {
+    return '';
+  }
+  return clean;
+}
+
+function sanitizePaymentParams(query: Record<string, unknown>) {
+  const pa = sanitizeUpiVpa(query.pa);
+  const pn = String(query.pn || 'Store')
+    .replace(/[\r\n\t<>]/g, ' ')
+    .trim()
+    .slice(0, 60) || 'Store';
+  const rawAmt = Number.parseFloat(String(query.am || '0'));
+  const am = Number.isFinite(rawAmt) && rawAmt > 0 && rawAmt <= 10000000 ? rawAmt.toFixed(2) : '';
+  const inv = String(query.inv || '')
+    .replace(/[\r\n\t<>]/g, '')
+    .trim()
+    .slice(0, 32);
+  const cn = String(query.cn || '')
+    .replace(/[\r\n\t<>]/g, ' ')
+    .trim()
+    .slice(0, 50);
+  const cur = String(query.cur || 'Rs.')
+    .replace(/[\r\n\t<>]/g, '')
+    .trim()
+    .slice(0, 8) || 'Rs.';
+  const tn = String(query.tn || (inv ? `Due Bill #${inv}` : 'Due Payment'))
+    .replace(/[\r\n\t<>]/g, ' ')
+    .trim()
+    .slice(0, 60);
+
+  const upiPn = pn.replace(/[^A-Za-z0-9 ]/g, '').trim() || 'Store';
+  let upiUri = '';
+  if (pa) {
+    upiUri = `upi://pay?pa=${encodeURIComponent(pa)}&pn=${encodeURIComponent(upiPn)}&cu=INR`;
+    if (am) upiUri += `&am=${am}`;
+    if (tn) upiUri += `&tn=${encodeURIComponent(tn)}`;
+  }
+
+  return { pa, pn, am, inv, cn, cur, tn, upiUri };
+}
+
+app.get('/api/pay-qr.png', async (req, res) => {
+  try {
+    const parsed = sanitizePaymentParams(req.query as Record<string, unknown>);
+    if (!parsed.pa || !parsed.upiUri) {
+      return res.status(400).json({ error: 'Valid UPI ID (pa) required' });
+    }
+    const pngBuffer = await QRCode.toBuffer(parsed.upiUri, {
+      width: 440,
+      margin: 2,
+      color: { dark: '#0f172a', light: '#ffffff' },
+      errorCorrectionLevel: 'M',
+    });
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.send(pngBuffer);
+  } catch (err) {
+    console.error('Pay QR PNG generation failed:', err);
+    return res.status(500).json({ error: 'Failed to generate QR' });
+  }
+});
+
+app.get('/pay', (req, res) => {
+  const parsed = sanitizePaymentParams(req.query as Record<string, unknown>);
+  const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const safeProto = protoHeader === 'http' ? 'http' : 'https';
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const hostHeader = /^[a-zA-Z0-9.:-]+$/.test(rawHost) ? rawHost : '';
+  const origin = hostHeader ? `${safeProto}://${hostHeader}` : '';
+
+  const qrQuery = new URLSearchParams();
+  if (parsed.pa) qrQuery.set('pa', parsed.pa);
+  qrQuery.set('pn', parsed.pn);
+  if (parsed.am) qrQuery.set('am', parsed.am);
+  if (parsed.inv) qrQuery.set('inv', parsed.inv);
+  if (parsed.tn) qrQuery.set('tn', parsed.tn);
+  const qrRelUrl = `/api/pay-qr.png?${qrQuery.toString()}`;
+  const qrAbsUrl = origin ? `${origin}${qrRelUrl}` : qrRelUrl;
+
+  const amountDisplay = parsed.am ? `${parsed.cur}${parsed.am}` : 'UPI Payment';
+  const pageTitle = parsed.inv
+    ? `Pay ${amountDisplay} - ${parsed.pn} (Bill #${parsed.inv})`
+    : `Pay ${amountDisplay} - ${parsed.pn}`;
+  const ogDesc = parsed.cn
+    ? `Customer: ${parsed.cn} | Remaining Due: ${amountDisplay} | Scan QR or Tap Pay Now`
+    : `Remaining Due: ${amountDisplay} | Scan QR or Tap Pay Now via GPay, PhonePe, Paytm`;
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(pageTitle)}</title>
+  <meta name="description" content="${escapeHtml(ogDesc)}" />
+  <meta property="og:title" content="${escapeHtml(pageTitle)}" />
+  <meta property="og:description" content="${escapeHtml(ogDesc)}" />
+  ${parsed.pa ? `<meta property="og:image" content="${escapeHtml(qrAbsUrl)}" />` : ''}
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #f4f4f5; color: #0f172a; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .card { width: 100%; max-width: 410px; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 24px; overflow: hidden; box-shadow: 0 12px 32px rgba(15,23,42,0.08); }
+    .header { background: #065f46; color: #ffffff; padding: 20px 20px 18px; text-align: center; }
+    .badge { display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #a7f3d0; margin-bottom: 6px; }
+    .shop { margin: 0; font-size: 20px; font-weight: 900; line-height: 1.2; }
+    .body { padding: 20px; text-align: center; }
+    .meta { font-size: 13px; color: #475569; font-weight: 600; margin-bottom: 12px; }
+    .amount-box { background: #fff1f2; border: 1px solid #fecdd3; border-radius: 16px; padding: 12px 16px; margin-bottom: 18px; }
+    .amount-label { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #be123c; }
+    .amount-val { font-size: 32px; font-weight: 900; color: #881337; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .qr-wrap { display: inline-flex; padding: 12px; border: 2px solid #e2e8f0; border-radius: 20px; background: #ffffff; margin-bottom: 12px; }
+    .qr-wrap img { width: 220px; height: 220px; display: block; }
+    .upi-row { display: inline-flex; align-items: center; gap: 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 8px 12px; margin-bottom: 16px; font-size: 13px; font-weight: 700; font-family: ui-monospace, monospace; color: #0f172a; }
+    .copy-btn { border: none; background: #e2e8f0; color: #0f172a; font-size: 11px; font-weight: 800; padding: 5px 9px; border-radius: 8px; cursor: pointer; }
+    .actions { display: flex; flex-direction: column; gap: 10px; }
+    .pay-btn { display: block; width: 100%; padding: 14px 18px; border-radius: 14px; background: #059669; color: #ffffff; text-decoration: none; font-size: 15px; font-weight: 900; letter-spacing: 0.01em; }
+    .dl-btn { display: block; width: 100%; padding: 12px 16px; border-radius: 14px; background: #f1f5f9; border: 1px solid #cbd5e1; color: #0f172a; text-decoration: none; font-size: 13px; font-weight: 800; }
+    .foot { margin-top: 14px; font-size: 11px; color: #64748b; }
+    .err { padding: 28px 16px; color: #b91c1c; font-weight: 700; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="badge">UPI Payment Link &amp; QR</div>
+      <h1 class="shop">${escapeHtml(parsed.pn)}</h1>
+    </div>
+    <div class="body">
+      ${
+        parsed.pa
+          ? `
+        ${
+          parsed.cn || parsed.inv
+            ? `<div class="meta">${[parsed.cn ? escapeHtml(parsed.cn) : '', parsed.inv ? `Invoice #${escapeHtml(parsed.inv)}` : ''].filter(Boolean).join(' &bull; ')}</div>`
+            : ''
+        }
+        ${
+          parsed.am
+            ? `<div class="amount-box"><div class="amount-label">Remaining Due / বাকি টাকা</div><div class="amount-val">${escapeHtml(amountDisplay)}</div></div>`
+            : ''
+        }
+        <div class="qr-wrap">
+          <img src="${escapeHtml(qrRelUrl)}" alt="UPI Payment QR Code" />
+        </div>
+        <div>
+          <div class="upi-row">
+            <span id="upiText">${escapeHtml(parsed.pa)}</span>
+            <button type="button" class="copy-btn" id="copyBtn" data-upi="${escapeHtml(parsed.pa)}">Copy UPI</button>
+          </div>
+        </div>
+        <div class="actions">
+          <a class="pay-btn" href="${escapeHtml(parsed.upiUri)}">Pay Now (GPay / PhonePe / Paytm)</a>
+          <a class="dl-btn" href="${escapeHtml(qrRelUrl)}" download="Payment_QR.png">Download QR Code (PNG)</a>
+        </div>
+        <div class="foot">Scan the QR or tap Pay Now using any UPI app</div>
+      `
+          : `<div class="err">UPI ID সঠিক নয় বা পাওয়া যায়নি। দোকানির সাথে যোগাযোগ করুন।</div>`
+      }
+    </div>
+  </div>
+  <script>
+    (function () {
+      var btn = document.getElementById('copyBtn');
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        var vpa = btn.getAttribute('data-upi') || '';
+        if (!vpa || !navigator.clipboard) return;
+        navigator.clipboard.writeText(vpa).then(function () {
+          btn.textContent = 'Copied!';
+          setTimeout(function () { btn.textContent = 'Copy UPI'; }, 2000);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  return res.status(parsed.pa ? 200 : 400).send(html);
 });
 
 // ----------------- VITE MIDDLEWARE & STATIC SERVING -----------------
