@@ -18,12 +18,13 @@ import {
   ChevronDown,
   ChevronUp,
   ArrowLeftRight,
+  QrCode,
 } from 'lucide-react';
 import { BillInvoice, ThermalPrinterSettings, Language, UserProfile } from '../types';
 import { thermalPrinterService } from '../services/thermalPrinterService';
 import { EditInvoiceModal } from './EditInvoiceModal';
 import { SortOption } from './Header';
-import { sendWhatsAppBillForInvoice } from '../utils/whatsappHelper';
+import { sendWhatsAppBillForInvoice, shareInvoiceDueQrCard } from '../utils/whatsappHelper';
 
 interface InvoicesTabProps {
   bills: BillInvoice[];
@@ -978,10 +979,23 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({
                       sendWhatsAppBillForInvoice(bill, settings);
                     }}
                     className="p-2 rounded-xl text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 border border-emerald-200/60 shadow-2xs transition-colors cursor-pointer"
-                    title={isBn ? 'হোয়াটসঅ্যাপে বিল পাঠান (WhatsApp Bill)' : 'Send WhatsApp Bill'}
+                    title={isBn ? 'হোয়াটসঅ্যাপে সরাসরি বিল পাঠান (WhatsApp Bill)' : 'Send WhatsApp Bill'}
                   >
                     <MessageCircle className="w-4 h-4 text-emerald-600" />
                   </button>
+                  {!isEstBill && isDue && dueAmt > 0 && settings.upiId?.trim() && settings.attachDuePaymentLinkAndQr !== false && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void shareInvoiceDueQrCard(bill, settings);
+                      }}
+                      className="p-2 rounded-xl text-teal-700 hover:text-teal-800 hover:bg-teal-50 border border-teal-200/70 shadow-2xs transition-colors cursor-pointer"
+                      title={isBn ? 'বাকি টাকার QR কোড ছবি শেয়ার করুন' : 'Share Due QR Image'}
+                    >
+                      <QrCode className="w-4 h-4 text-teal-700" />
+                    </button>
+                  )}
                   {onOpenReturnExchange && !isEstBill && !bill.isReturn && (
                     <button
                       type="button"

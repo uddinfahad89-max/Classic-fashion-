@@ -489,12 +489,8 @@ ${storeName}`;
     }
   };
 
-  // Handle direct WhatsApp launch (automatically attaches QR Code image when enabled & UPI set)
+  // Handle direct WhatsApp launch (opens customer's exact phone chat directly)
   const handleSendWhatsApp = (customer: CustomerDue) => {
-    if (includePayLinkAndQr && settings.upiId?.trim() && customer.dueAmount > 0) {
-      void handleShareSingleQrCard(customer);
-      return;
-    }
     const message = generatePoliteMessage(customer);
     const cleanPhone = formatIndianWhatsAppPhone(customer.phone || '');
     const url = cleanPhone

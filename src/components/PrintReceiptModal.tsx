@@ -941,6 +941,11 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
                 </button>
               </div>
             )}
+            <div className="text-[10px] text-emerald-800/80 font-medium leading-tight">
+              {language === 'bn'
+                ? '💡 "WhatsApp বিল" চাপলে সরাসরি কাস্টমারের নাম্বারে চ্যাট খুলবে (ও QR কপি হবে); আলাদাভাবে QR ছবি পাঠাতে "QR ছবি শেয়ার" চাপুন।'
+                : '💡 "WhatsApp Bill" opens customer number directly; tap "QR Image" to share the QR card image.'}
+            </div>
           </div>
         )}
 
@@ -950,13 +955,11 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
             type="button"
             onClick={handleWhatsAppShare}
             className="flex-1 min-w-[140px] max-w-[215px] min-h-[42px] py-2.5 px-3.5 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] active:bg-[#1caa51] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all shadow-md active:scale-95 whitespace-nowrap shrink-0"
-            title={language === 'bn' ? 'হোয়াটসঅ্যাপে বিল ও QR পাঠান' : 'Send WhatsApp Bill'}
+            title={language === 'bn' ? 'হোয়াটসঅ্যাপে সরাসরি কাস্টমারের নাম্বারে বিল পাঠান' : 'Send WhatsApp Bill directly to customer number'}
           >
             <Share2 className="w-4 h-4 text-white shrink-0" />
             <span className="whitespace-nowrap">
-              {!isLabelMode && pendingDueForShare > 0 && attachDuePayLink && hasSavedUpi
-                ? (language === 'bn' ? 'WhatsApp বিল (QR সহ)' : 'WhatsApp (With QR)')
-                : (language === 'bn' ? 'WhatsApp বিল' : 'WhatsApp Bill')}
+              {language === 'bn' ? 'WhatsApp বিল' : 'WhatsApp Bill'}
             </span>
           </button>
 

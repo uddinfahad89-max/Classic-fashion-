@@ -248,17 +248,28 @@ export function openExternalUrlSafe(url: string) {
   }
 }
 
+function tryCopyQrCardToClipboard(card: ReturnType<typeof generateDueQrCardPngSync>) {
+  if (!card) return;
+  try {
+    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      void navigator.clipboard
+        .write([new ClipboardItem({ 'image/png': card.blob })])
+        .catch(() => {});
+    }
+  } catch {}
+}
+
 /**
- * Generates and sends the WhatsApp bill.
+ * Generates and opens WhatsApp directly to the customer's mobile number (wa.me/91...).
  * When there is a remaining due, UPI ID is set, and QR attachment is enabled,
- * it automatically shares the actual QR Code PNG image together with the bill caption text (no URL links).
+ * it includes the UPI payment details in the message and silently copies the QR PNG to clipboard
+ * without interrupting direct-to-number chat opening. Use shareInvoiceDueQrCard for OS QR image sharing.
  */
 export function sendWhatsAppBill(params: SendWhatsAppBillParams): string {
   const payload = buildWhatsAppBillPayload(params);
   const cleanUpi = (params.upiId || '').trim();
 
   if (params.includeDuePayLink !== false && payload.pendingDueAmount > 0 && cleanUpi) {
-    // Synchronously generate QR PNG card + invoke share inside exact tap stack (zero URL link)
     const card = generateDueQrCardPngSync({
       storeName: params.storeName || 'Our Store',
       customerName: params.customerName,
@@ -267,21 +278,7 @@ export function sendWhatsAppBill(params: SendWhatsAppBillParams): string {
       vpa: cleanUpi,
       currencySymbol: params.currencySymbol,
     });
-    if (!card) {
-      openExternalUrlSafe(payload.whatsappUrl);
-      return payload.whatsappUrl;
-    }
-    void shareQrCardWithWhatsAppFallback({
-      card,
-      title: `${params.storeName || 'Store'} - Payment QR (#${params.invoiceNo || ''})`,
-      text: payload.message,
-      whatsappUrl: payload.whatsappUrl,
-      amount: payload.pendingDueAmount,
-      currencySymbol: params.currencySymbol || 'Rs.',
-      customerName: params.customerName,
-      upiId: cleanUpi,
-    });
-    return payload.whatsappUrl;
+    tryCopyQrCardToClipboard(card);
   }
 
   openExternalUrlSafe(payload.whatsappUrl);

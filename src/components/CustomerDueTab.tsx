@@ -27,6 +27,7 @@ import {
   FastForward,
   Edit3,
   MoreVertical,
+  QrCode,
 } from 'lucide-react';
 import { CustomerDue, DueType, ThermalPrinterSettings, BillInvoice, Language } from '../types';
 import { translations } from '../utils/i18n';
@@ -522,10 +523,6 @@ export const CustomerDueTab: React.FC<CustomerDueTabProps> = ({
           message += `\n\n${paySection.text.trim()}`;
         }
 
-        const whatsappUrl = cleanPhone
-          ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
-          : `https://wa.me/?text=${encodeURIComponent(message)}`;
-
         const card = generateDueQrCardPngSync({
           storeName: store,
           customerName: customer.name,
@@ -533,21 +530,13 @@ export const CustomerDueTab: React.FC<CustomerDueTabProps> = ({
           vpa: cleanUpi,
           currencySymbol: sym,
         });
-        if (!card) {
-          openExternalUrlSafe(whatsappUrl);
-          return;
+        if (card) {
+          try {
+            if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+              void navigator.clipboard.write([new ClipboardItem({ 'image/png': card.blob })]).catch(() => {});
+            }
+          } catch {}
         }
-        void shareQrCardWithWhatsAppFallback({
-          card,
-          title: `${store} - ${customer.name} Due QR`,
-          text: message,
-          whatsappUrl,
-          amount: customer.dueAmount,
-          currencySymbol: sym,
-          customerName: customer.name,
-          upiId: cleanUpi,
-        });
-        return;
       }
     }
 
@@ -556,6 +545,57 @@ export const CustomerDueTab: React.FC<CustomerDueTabProps> = ({
       : `https://wa.me/?text=${encodeURIComponent(message)}`;
 
     openExternalUrlSafe(url);
+  };
+
+  // Dedicated Share QR Code PNG Card for Customer Due
+  const handleShareCustomerQrCard = (customer: CustomerDue) => {
+    const cleanUpi = (settings.upiId || '').trim();
+    if (!cleanUpi || customer.dueAmount <= 0 || customer.type === 'payable') return;
+    const store = settings.storeName || 'Our Store';
+    const cleanPhone = formatIndianWhatsAppPhone(customer.phone || '');
+    let message = isBn
+      ? `নমস্কার ${customer.name}, ${store}-এ আপনার বকেয়া বাকির পরিমাণ ${sym}${customer.dueAmount.toFixed(
+          2
+        )}। অনুগ্রহ করে সময়মতো পরিশোধ করার অনুরোধ রইল। ধন্যবাদ!`
+      : `Dear ${customer.name}, gentle reminder regarding your pending due balance of ${sym}${customer.dueAmount.toFixed(
+          2
+        )} at ${store}. Please settle at your earliest convenience. Thank you!`;
+    const paySection = buildDuePaymentWhatsAppSection({
+      upiId: cleanUpi,
+      storeName: store,
+      amount: customer.dueAmount,
+      customerName: customer.name,
+      currencySymbol: sym,
+      note: `Due Payment - ${customer.name}`,
+    });
+    if (paySection.text) {
+      message += `\n\n${paySection.text.trim()}`;
+    }
+    const whatsappUrl = cleanPhone
+      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
+      : `https://wa.me/?text=${encodeURIComponent(message)}`;
+
+    const card = generateDueQrCardPngSync({
+      storeName: store,
+      customerName: customer.name,
+      amount: customer.dueAmount,
+      vpa: cleanUpi,
+      currencySymbol: sym,
+    });
+    if (!card) {
+      openExternalUrlSafe(whatsappUrl);
+      return;
+    }
+    void shareQrCardWithWhatsAppFallback({
+      card,
+      title: `${store} - ${customer.name} Due QR`,
+      text: message,
+      whatsappUrl,
+      amount: customer.dueAmount,
+      currencySymbol: sym,
+      customerName: customer.name,
+      upiId: cleanUpi,
+    });
   };
 
   // Initials generator
@@ -1389,6 +1429,19 @@ export const CustomerDueTab: React.FC<CustomerDueTabProps> = ({
                   <MessageCircle className="w-3.5 h-3.5" />
                   <span>{isBn ? 'তাগাদা' : 'Remind'}</span>
                 </button>
+                {selectedCustomer.type !== 'payable' &&
+                  selectedCustomer.dueAmount > 0 &&
+                  settings.upiId?.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => handleShareCustomerQrCard(selectedCustomer)}
+                      className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      title={isBn ? 'QR কোড ছবি শেয়ার করুন' : 'Share QR Image'}
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'QR' : 'QR'}</span>
+                    </button>
+                  )}
               </div>
             </div>
 
