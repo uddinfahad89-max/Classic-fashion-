@@ -1522,6 +1522,63 @@ class StorageService {
     }
   }
 
+  getOfflinePendingSync(): {
+    billIds: string[];
+    dueIds: string[];
+    cashIds: string[];
+    productIds: string[];
+    vaultPending: boolean;
+  } {
+    try {
+      const raw = localStorage.getItem('thermal_pos_offline_sync_queue_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          billIds: Array.isArray(parsed?.billIds) ? parsed.billIds : [],
+          dueIds: Array.isArray(parsed?.dueIds) ? parsed.dueIds : [],
+          cashIds: Array.isArray(parsed?.cashIds) ? parsed.cashIds : [],
+          productIds: Array.isArray(parsed?.productIds) ? parsed.productIds : [],
+          vaultPending: Boolean(parsed?.vaultPending),
+        };
+      }
+    } catch {}
+    return { billIds: [], dueIds: [], cashIds: [], productIds: [], vaultPending: false };
+  }
+
+  markOfflinePendingSync(payload: {
+    billId?: string;
+    dueId?: string;
+    cashId?: string;
+    productId?: string;
+    vaultPending?: boolean;
+  }): void {
+    try {
+      const cur = this.getOfflinePendingSync();
+      if (payload.billId && !cur.billIds.includes(payload.billId)) {
+        cur.billIds.push(payload.billId);
+      }
+      if (payload.dueId && !cur.dueIds.includes(payload.dueId)) {
+        cur.dueIds.push(payload.dueId);
+      }
+      if (payload.cashId && !cur.cashIds.includes(payload.cashId)) {
+        cur.cashIds.push(payload.cashId);
+      }
+      if (payload.productId && !cur.productIds.includes(payload.productId)) {
+        cur.productIds.push(payload.productId);
+      }
+      if (payload.vaultPending) {
+        cur.vaultPending = true;
+      }
+      localStorage.setItem('thermal_pos_offline_sync_queue_v1', JSON.stringify(cur));
+    } catch {}
+  }
+
+  clearOfflinePendingSync(): void {
+    try {
+      localStorage.removeItem('thermal_pos_offline_sync_queue_v1');
+    } catch {}
+  }
+
   saveToAccountVault(vaultData: AccountVaultData, shouldSyncServer: boolean = true): void {
     try {
       const normId = this.normalizeIdentifier(vaultData.identifier || vaultData.phone || vaultData.email);
@@ -1571,15 +1628,19 @@ class StorageService {
 
       localStorage.setItem(VAULT_KEYS.ACCOUNTS_INDEX, JSON.stringify(list));
 
-      // Asynchronously backup to server disk so clearing client app data/cache never loses bills
+      // Asynchronously backup to server disk when online; otherwise queue for reconnect sync
       if (shouldSyncServer && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
-        fetch('/api/vault/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(vaultData),
-        }).catch((err) => {
-          console.warn('Server vault sync notice:', err);
-        });
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          this.markOfflinePendingSync({ vaultPending: true });
+        } else {
+          fetch('/api/vault/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(vaultData),
+          }).catch(() => {
+            this.markOfflinePendingSync({ vaultPending: true });
+          });
+        }
       }
     } catch (e) {
       console.warn('Failed to save account vault:', e);
@@ -1589,7 +1650,11 @@ class StorageService {
   // Awaited server vault sync for critical flows like signup and login
   async saveToAccountVaultAsync(vaultData: AccountVaultData): Promise<boolean> {
     try {
-      this.saveToAccountVault(vaultData);
+      this.saveToAccountVault(vaultData, false);
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        this.markOfflinePendingSync({ vaultPending: true });
+        return false;
+      }
       if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
         const res = await fetch('/api/vault/sync', {
           method: 'POST',
@@ -1600,6 +1665,7 @@ class StorageService {
       }
       return true;
     } catch {
+      this.markOfflinePendingSync({ vaultPending: true });
       return false;
     }
   }
@@ -1654,13 +1720,19 @@ class StorageService {
         lastActive: Date.now(),
       };
 
-      this.saveToAccountVault(vaultData);
+      this.saveToAccountVault(vaultData, false);
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        this.markOfflinePendingSync({ vaultPending: true });
+        return;
+      }
       if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
         fetch('/api/vault/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(vaultData),
-        }).catch(() => {});
+        }).catch(() => {
+          this.markOfflinePendingSync({ vaultPending: true });
+        });
       }
     } catch {
       // ignore

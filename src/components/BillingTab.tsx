@@ -1888,12 +1888,27 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     }
   };
 
+  // Numeric input sanitizer supporting English + Bengali digits (e.g. "৩০০" -> "300")
+  const sanitizeDecimalText = (raw: string): string => {
+    const converted = bengaliToEnglishDigits(raw || '').replace(/[^\d.]/g, '');
+    const dotIdx = converted.indexOf('.');
+    if (dotIdx === -1) return converted;
+    return converted.slice(0, dotIdx + 1) + converted.slice(dotIdx + 1).replace(/\./g, '');
+  };
+
+  const parseDecimalValue = (raw: string): number => {
+    const clean = sanitizeDecimalText(raw);
+    if (!clean || clean === '.') return 0;
+    const num = parseFloat(clean);
+    return isNaN(num) || !isFinite(num) ? 0 : num;
+  };
+
   // Calculations
-  const pendingPrice = parseFloat(itemPrice);
-  const pendingQty = parseFloat(itemQty);
-  const hasPendingItem = itemName.trim().length > 0 && !isNaN(pendingPrice) && pendingPrice > 0;
+  const pendingPrice = parseDecimalValue(itemPrice);
+  const pendingQty = parseDecimalValue(itemQty);
+  const hasPendingItem = itemName.trim().length > 0 && pendingPrice > 0;
   const pendingItemTotal = hasPendingItem
-    ? Math.round(pendingPrice * (!isNaN(pendingQty) && pendingQty > 0 ? pendingQty : 1) * 100) / 100
+    ? Math.round(pendingPrice * (pendingQty > 0 ? pendingQty : 1) * 100) / 100
     : 0;
   const canCheckout = billItems.length > 0 || hasPendingItem;
 
@@ -1906,7 +1921,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     billItems.reduce((sum, item) => sum + (item.noDiscount ? 0 : item.total), 0) +
     (billItems.length === 0 && !itemNoDiscount ? pendingItemTotal : 0);
 
-  const rawDiscount = Math.max(0, parseFloat(discountValue) || 0);
+  const rawDiscount = Math.max(0, parseDecimalValue(discountValue));
 
   let discountAmount = 0;
   if (discountType === 'percent') {
@@ -1966,16 +1981,35 @@ export const BillingTab: React.FC<BillingTabProps> = ({
   }
 
   const grandTotal = finalCalculatedGrandTotal;
-  const splitCashNum = Math.max(0, parseFloat(splitCash) || 0);
-  const splitUpiNum = Math.max(0, parseFloat(splitUpi) || 0);
-  const splitCardNum = Math.max(0, parseFloat(splitCard) || 0);
-  const splitDueNum = Math.max(0, parseFloat(splitDue) || 0);
+  const splitCashNum = Math.max(0, parseDecimalValue(splitCash));
+  const splitUpiNum = Math.max(0, parseDecimalValue(splitUpi));
+  const splitCardNum = Math.max(0, parseDecimalValue(splitCard));
+  const splitDueNum = Math.max(0, parseDecimalValue(splitDue));
   const splitEnteredPaid = splitCashNum + splitUpiNum + splitCardNum;
   const splitTotalAssigned = splitEnteredPaid + splitDueNum;
   const splitRemainingToAssign = Math.max(0, Math.round((grandTotal - splitTotalAssigned) * 100) / 100);
 
-  const paidNum = paymentMethod === 'split' ? splitEnteredPaid : parseFloat(paidAmount) || 0;
-  const changeAmount = Math.max(0, paidNum - grandTotal);
+  const cleanPaidText = sanitizeDecimalText(paidAmount);
+  const hasExplicitPaid = cleanPaidText !== '' && cleanPaidText !== '.';
+  const paidNum = paymentMethod === 'split' ? splitEnteredPaid : parseDecimalValue(paidAmount);
+  const isThisEstimateLive = paymentMethod === 'estimate' || isEstimateBill;
+  const effectivePaidLive = isThisEstimateLive
+    ? 0
+    : paymentMethod === 'split'
+    ? splitEnteredPaid
+    : hasExplicitPaid
+    ? paidNum
+    : paymentMethod === 'due' || isTailoring
+    ? 0
+    : grandTotal;
+  const liveRemainingDue = isThisEstimateLive
+    ? 0
+    : paymentMethod === 'split'
+    ? Math.max(splitDueNum, Math.max(0, Math.round((grandTotal - splitEnteredPaid) * 100) / 100))
+    : Math.max(0, Math.round((grandTotal - effectivePaidLive) * 100) / 100);
+  const changeAmount = isThisEstimateLive
+    ? 0
+    : Math.max(0, Math.round((paidNum - grandTotal) * 100) / 100);
 
   const loyaltyEarnRate = Math.max(1, settings.loyaltyEarnPerAmount || 100);
   const estimatedLoyaltyPointsEarned =
@@ -1986,13 +2020,18 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       ? Math.floor(grandTotal / loyaltyEarnRate)
       : 0;
 
-  // Automatically switch Estimate -> Cash when user enters a positive Advance/Paid amount
+  // Automatically switch Estimate/Split -> Cash or Due when user enters an amount
   const handlePaidAmountChange = (rawVal: string) => {
-    setPaidAmount(rawVal);
-    const numericVal = parseFloat(rawVal);
-    if (!isNaN(numericVal) && numericVal > 0 && (paymentMethod === 'estimate' || isEstimateBill)) {
-      setPaymentMethod('cash');
-      setIsEstimateBill(false);
+    const cleanVal = sanitizeDecimalText(rawVal);
+    setPaidAmount(cleanVal);
+    if (cleanVal !== '' && cleanVal !== '.') {
+      const numericVal = parseFloat(cleanVal);
+      if (!isNaN(numericVal)) {
+        if (paymentMethod === 'estimate' || isEstimateBill || paymentMethod === 'split') {
+          setPaymentMethod(numericVal === 0 ? 'due' : 'cash');
+          setIsEstimateBill(false);
+        }
+      }
     }
   };
 
@@ -2441,12 +2480,11 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       computedPaymentSplits = splits;
       actualPaid = paidSplitSum;
     } else {
-      actualPaid =
-        paidAmount.trim() !== ''
-          ? paidNum
-          : paymentMethod === 'due' || isTailoring
-          ? 0
-          : finalGrandTotal;
+      actualPaid = hasExplicitPaid
+        ? paidNum
+        : paymentMethod === 'due' || isTailoring
+        ? 0
+        : finalGrandTotal;
     }
 
     const balanceAmount =
@@ -4288,22 +4326,33 @@ export const BillingTab: React.FC<BillingTabProps> = ({
 
               <div className="relative">
                 <input
-                  type="number"
-                  min="0"
-                  step="any"
+                  type="text"
+                  inputMode="decimal"
                   value={paidAmount}
                   onChange={(e) => handlePaidAmountChange(e.target.value)}
                   placeholder={
                     paymentMethod === 'estimate'
                       ? isBn
-                        ? 'অগ্রিম লিখলে অটো Cash হবে'
-                        : 'Type advance to switch to Cash'
+                        ? 'জমা লিখুন (যেমন 300)'
+                        : 'Type paid / advance'
                       : grandTotal > 0
                       ? grandTotal.toFixed(2)
                       : '0.00'
                   }
-                  className="w-full border border-stone-200 bg-stone-50/80 pl-3 pr-8 py-2.5 rounded-xl text-xs sm:text-sm font-mono font-bold focus:outline-none focus:border-blue-500 focus:bg-white transition-all"
+                  className={`w-full border border-stone-200 bg-stone-50/80 pl-3 ${
+                    paidAmount ? 'pr-13' : 'pr-8'
+                  } py-2.5 rounded-xl text-xs sm:text-sm font-mono font-bold focus:outline-none focus:border-blue-500 focus:bg-white transition-all`}
                 />
+                {paidAmount && (
+                  <button
+                    type="button"
+                    onClick={() => handlePaidAmountChange('')}
+                    className="absolute right-7 top-1/2 -translate-y-1/2 text-stone-400 hover:text-rose-600 p-0.5 rounded cursor-pointer text-xs font-bold"
+                    title={isBn ? 'টাকা মুছুন' : 'Clear Paid'}
+                  >
+                    ✕
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -4316,6 +4365,39 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                   <Calculator className="w-3.5 h-3.5" />
                 </button>
               </div>
+
+              {/* Instant Live Due / Change Indicator directly under Paid Input (always visible on mobile) */}
+              {grandTotal > 0 && !isThisEstimateLive && liveRemainingDue > 0 && (
+                <div className="mt-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 flex items-center justify-between text-[11px] font-extrabold text-rose-700">
+                  <span>{isBn ? '⚠️ বাকি (Due):' : '⚠️ Due:'}</span>
+                  <span className="font-mono tabular-nums">
+                    {sym}
+                    {liveRemainingDue.toFixed(2)}
+                  </span>
+                </div>
+              )}
+              {grandTotal > 0 && !isThisEstimateLive && liveRemainingDue === 0 && changeAmount > 0 && (
+                <div className="mt-1 px-2 py-1 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-between text-[11px] font-extrabold text-blue-700">
+                  <span>{isBn ? '🔄 ফেরত:' : '🔄 Change:'}</span>
+                  <span className="font-mono tabular-nums">
+                    {sym}
+                    {changeAmount.toFixed(2)}
+                  </span>
+                </div>
+              )}
+              {grandTotal > 0 &&
+                !isThisEstimateLive &&
+                liveRemainingDue === 0 &&
+                changeAmount === 0 &&
+                (hasExplicitPaid || paymentMethod === 'split') && (
+                  <div className="mt-1 px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between text-[11px] font-bold text-emerald-700">
+                    <span>{isBn ? '✓ সম্পূর্ণ পরিশোধ' : '✓ Full Paid'}</span>
+                    <span className="font-mono tabular-nums">
+                      {sym}
+                      {grandTotal.toFixed(2)}
+                    </span>
+                  </div>
+                )}
             </div>
 
             {/* RIGHT COLUMN: Discount */}
@@ -4360,12 +4442,10 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                   </span>
                 ) : null}
                 <input
-                  type="number"
-                  min="0"
-                  max={discountType === 'percent' ? '100' : undefined}
-                  step="any"
+                  type="text"
+                  inputMode="decimal"
                   value={discountValue}
-                  onChange={(e) => setDiscountValue(e.target.value)}
+                  onChange={(e) => setDiscountValue(sanitizeDecimalText(e.target.value))}
                   placeholder={discountType === 'fixed' ? '0.00' : '0%'}
                   className={`w-full border border-stone-200 bg-stone-50/80 ${
                     discountType === 'percent' || sym
@@ -4508,7 +4588,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
 
 
 
-          {paymentMethod !== 'estimate' && paidNum > grandTotal && (
+          {!isThisEstimateLive && changeAmount > 0 && (
             <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs font-bold flex items-center justify-between">
               <span>{t.changeToReturn}</span>
               <span className="font-mono text-sm">
@@ -4518,19 +4598,18 @@ export const BillingTab: React.FC<BillingTabProps> = ({
             </div>
           )}
 
-          {paymentMethod !== 'estimate' &&
-            (isTailoring || paymentMethod === 'due' || (paidAmount.trim() !== '' && paidNum < grandTotal)) &&
+          {!isThisEstimateLive &&
             grandTotal > 0 &&
-            Math.max(0, grandTotal - (paidAmount.trim() !== '' ? paidNum : 0)) > 0 && (
+            liveRemainingDue > 0 && (
               <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold space-y-1">
-                {paidNum > 0 && paidNum < grandTotal && (
+                {effectivePaidLive > 0 && effectivePaidLive < grandTotal && (
                   <div className="flex items-center justify-between text-emerald-700">
                     <span>
                       {isBn ? 'অগ্রিম / নগদ জমা (Paid/Advance):' : 'Paid / Advance:'}
                     </span>
                     <span className="font-mono text-sm font-black">
                       {sym}
-                      {paidNum.toFixed(2)}
+                      {effectivePaidLive.toFixed(2)}
                     </span>
                   </div>
                 )}
@@ -4546,7 +4625,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                   </span>
                   <span className="font-mono text-sm font-black text-rose-600">
                     {sym}
-                    {Math.max(0, grandTotal - (paidAmount.trim() !== '' ? paidNum : 0)).toFixed(2)}
+                    {liveRemainingDue.toFixed(2)}
                   </span>
                 </div>
                 {customerOldBalance > 0 && (
@@ -4556,7 +4635,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                     </span>
                     <span className="font-mono text-sm font-black">
                       {sym}
-                      {(Math.max(0, grandTotal - (paidAmount.trim() !== '' ? paidNum : 0)) + customerOldBalance).toFixed(2)}
+                      {(liveRemainingDue + customerOldBalance).toFixed(2)}
                     </span>
                   </div>
                 )}
@@ -4668,11 +4747,10 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                       )}
                     </div>
                     <input
-                      type="number"
-                      min="0"
-                      step="any"
+                      type="text"
+                      inputMode="decimal"
                       value={tender.value}
-                      onChange={(e) => tender.setter(e.target.value)}
+                      onChange={(e) => tender.setter(sanitizeDecimalText(e.target.value))}
                       placeholder="0.00"
                       className="w-full bg-white border border-stone-300 rounded-xl px-2.5 py-2 text-xs font-mono font-bold text-stone-900 focus:outline-none focus:border-blue-500"
                     />

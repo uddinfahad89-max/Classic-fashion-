@@ -40,6 +40,7 @@ import {
 import { translations } from '../utils/i18n';
 import { storageService } from '../services/storageService';
 import { sendWhatsAppBillForInvoice } from '../utils/whatsappHelper';
+import { bengaliToEnglishDigits } from '../utils/barcodeUtils';
 import { useBackHandler } from '../utils/useBackHandler';
 import { KhatabookEntryModal, KhatabookEntryPayload } from './KhatabookEntryModal';
 
@@ -455,13 +456,27 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
     );
   };
 
+  const sanitizeDecimalText = (raw: string): string => {
+    const converted = bengaliToEnglishDigits(raw || '').replace(/[^\d.]/g, '');
+    const dotIdx = converted.indexOf('.');
+    if (dotIdx === -1) return converted;
+    return converted.slice(0, dotIdx + 1) + converted.slice(dotIdx + 1).replace(/\./g, '');
+  };
+
+  const parseDecimalValue = (raw: string): number => {
+    const clean = sanitizeDecimalText(raw);
+    if (!clean || clean === '.') return 0;
+    const num = parseFloat(clean);
+    return isNaN(num) || !isFinite(num) ? 0 : num;
+  };
+
   // Live Math Calculations
   const subtotal = items.reduce((sum, item) => sum + (item.total || item.price * item.qty), 0);
   const eligibleSubtotal = items.reduce(
     (sum, item) => sum + (item.noDiscount ? 0 : item.total || item.price * item.qty),
     0
   );
-  const rawDiscount = Math.max(0, parseFloat(discountValue) || 0);
+  const rawDiscount = Math.max(0, parseDecimalValue(discountValue));
 
   let discountAmount = 0;
   if (discountType === 'percent') {
@@ -503,8 +518,9 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
   }
 
   const grandTotal = computedGrand;
-  const rawPaidNum = parseFloat(paidAmount);
-  const hasExplicitPaid = paidAmount.trim() !== '' && !isNaN(rawPaidNum);
+  const cleanPaidText = sanitizeDecimalText(paidAmount);
+  const hasExplicitPaid = cleanPaidText !== '' && cleanPaidText !== '.';
+  const rawPaidNum = parseDecimalValue(paidAmount);
   const effectivePaidNum =
     paymentMethod === 'estimate'
       ? 0
@@ -519,14 +535,14 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
   const changeAmount =
     paymentMethod === 'estimate' || paymentMethod === 'due'
       ? 0
-      : Math.max(0, paidNum - grandTotal);
+      : Math.max(0, Math.round((paidNum - grandTotal) * 100) / 100);
   const dueAmount =
     paymentMethod === 'estimate'
       ? 0
       : paymentMethod === 'due'
-      ? Math.max(0, grandTotal - paidNum)
+      ? Math.max(0, Math.round((grandTotal - paidNum) * 100) / 100)
       : hasExplicitPaid && paidNum < grandTotal
-      ? Math.max(0, grandTotal - paidNum)
+      ? Math.max(0, Math.round((grandTotal - paidNum) * 100) / 100)
       : 0;
 
   // Inline Table Row Editing Handlers
@@ -751,12 +767,12 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
     if (nextMethod === 'estimate') {
       setPaidAmount('');
     } else if (nextMethod === 'due') {
-      const currentPaid = parseFloat(paidAmount) || 0;
-      if (currentPaid >= grandTotal || paymentMethod !== 'due') {
+      const currentPaid = parseDecimalValue(paidAmount);
+      if (currentPaid >= grandTotal) {
         setPaidAmount('0');
       }
     } else {
-      if (paymentMethod === 'due' || paymentMethod === 'estimate') {
+      if (paymentMethod === 'estimate') {
         setPaidAmount('');
       }
     }
@@ -2233,21 +2249,21 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
 
                 <div className="relative">
                   <input
-                    type="number"
-                    min="0"
-                    step="any"
+                    type="text"
+                    inputMode="decimal"
                     value={paidAmount}
                     onChange={(e) => {
-                      const val = e.target.value;
+                      const val = sanitizeDecimalText(e.target.value);
                       setPaidAmount(val);
-                      const num = parseFloat(val);
-                      if (
-                        !isNaN(num) &&
-                        num < grandTotal &&
-                        paymentMethod !== 'due' &&
-                        paymentMethod !== 'estimate'
-                      ) {
-                        setPaymentMethod('due');
+                      if (val !== '' && val !== '.') {
+                        const num = parseFloat(val);
+                        if (!isNaN(num)) {
+                          if (paymentMethod === 'estimate') {
+                            setPaymentMethod(num === 0 ? 'due' : num < grandTotal ? 'due' : 'cash');
+                          } else if (num < grandTotal && paymentMethod !== 'due') {
+                            setPaymentMethod('due');
+                          }
+                        }
                       }
                     }}
                     placeholder={
@@ -2259,8 +2275,19 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
                         ? grandTotal.toFixed(2)
                         : '0.00'
                     }
-                    className="w-full border border-stone-200 bg-stone-50/80 pl-3 pr-8 py-2.5 rounded-xl text-xs sm:text-sm font-mono font-bold focus:outline-none focus:border-blue-500 focus:bg-white transition-all"
+                    className={`w-full border border-stone-200 bg-stone-50/80 pl-3 ${
+                      paidAmount ? 'pr-13' : 'pr-8'
+                    } py-2.5 rounded-xl text-xs sm:text-sm font-mono font-bold focus:outline-none focus:border-blue-500 focus:bg-white transition-all`}
                   />
+                  {paidAmount && (
+                    <button
+                      type="button"
+                      onClick={() => setPaidAmount('')}
+                      className="absolute right-7 top-1/2 -translate-y-1/2 text-stone-400 hover:text-rose-600 p-0.5 rounded cursor-pointer text-xs font-bold"
+                    >
+                      ✕
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -2273,6 +2300,15 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
                     <Calculator className="w-3.5 h-3.5" />
                   </button>
                 </div>
+                {grandTotal > 0 && paymentMethod !== 'estimate' && dueAmount > 0 && (
+                  <div className="mt-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 flex items-center justify-between text-[11px] font-extrabold text-rose-700">
+                    <span>{isBn ? '⚠️ বাকি (Due):' : '⚠️ Due:'}</span>
+                    <span className="font-mono tabular-nums">
+                      {sym}
+                      {dueAmount.toFixed(2)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* RIGHT: Discount */}
@@ -2316,12 +2352,10 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
                     </span>
                   ) : null}
                   <input
-                    type="number"
-                    min="0"
-                    max={discountType === 'percent' ? '100' : undefined}
-                    step="any"
+                    type="text"
+                    inputMode="decimal"
                     value={discountValue}
-                    onChange={(e) => setDiscountValue(e.target.value)}
+                    onChange={(e) => setDiscountValue(sanitizeDecimalText(e.target.value))}
                     placeholder={discountType === 'fixed' ? '0.00' : '0%'}
                     className={`w-full border border-stone-200 bg-stone-50/80 ${
                       discountType === 'percent' || sym
