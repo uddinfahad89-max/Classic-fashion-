@@ -128,7 +128,7 @@ const DEFAULT_SETTINGS: ThermalPrinterSettings = {
   defaultGstRate: 5,
   defaultTaxType: 'intra',
   defaultIsGstInclusive: true,
-  counterNumber: 'COUNTER 01',
+  counterNumber: '',
   lowStockThreshold: 5,
   enableLoyaltyPoints: true,
   loyaltyEarnPerAmount: 100,
@@ -264,6 +264,9 @@ class StorageService {
       if (typeof window !== 'undefined' && localStorage.getItem('simple_pos_swipe_explicit_on_v1') !== 'true') {
         parsed.enableSwipeNavigation = false;
       }
+      if (!parsed.counterNumber || parsed.counterNumber === 'COUNTER 01') {
+        parsed.counterNumber = '';
+      }
       return { ...DEFAULT_SETTINGS, ...parsed };
     } catch {
       return DEFAULT_SETTINGS;
@@ -382,7 +385,7 @@ class StorageService {
     }
   }
 
-  saveBillsList(bills: BillInvoice[], shouldResequence: boolean = false): void {
+  saveBillsList(bills: BillInvoice[], shouldResequence: boolean = false, skipVaultSync: boolean = false): void {
     try {
       const settings = this.getSettings();
       const prefix = settings.invoicePrefix !== undefined ? settings.invoicePrefix : '';
@@ -401,14 +404,20 @@ class StorageService {
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
       }
       localStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(finalBills));
-      this.syncActiveAccountVault();
+      if (!skipVaultSync) {
+        this.syncActiveAccountVault();
+      }
     } catch (e) {
       console.error('Failed to save bills list:', e);
     }
   }
 
   saveBills(bills: BillInvoice[]): void {
-    this.saveBillsList(bills, false);
+    this.saveBillsList(bills, false, false);
+  }
+
+  saveBillsFromRemote(bills: BillInvoice[]): void {
+    this.saveBillsList(bills, false, true);
   }
 
   // Get next sequential invoice number based on current active bills count (e.g. 13 bills -> #14)
@@ -880,6 +889,12 @@ class StorageService {
     this.syncActiveAccountVault();
   }
 
+  saveCashEntriesFromRemote(entries: CashEntry[]): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.CASHBOOK, JSON.stringify(entries));
+    } catch {}
+  }
+
   addCashEntry(type: 'Income' | 'Expense', amount: number, note: string): CashEntry {
     const entries = this.getCashEntries();
     const newEntry: CashEntry = {
@@ -962,6 +977,12 @@ class StorageService {
   saveCustomerDues(dues: CustomerDue[]): void {
     localStorage.setItem(STORAGE_KEYS.DUES, JSON.stringify(dues));
     this.syncActiveAccountVault();
+  }
+
+  saveCustomerDuesFromRemote(dues: CustomerDue[]): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.DUES, JSON.stringify(dues));
+    } catch {}
   }
 
   addOrUpdateCustomerDue(
@@ -2331,6 +2352,12 @@ class StorageService {
     }
   }
 
+  savePurchaseTripsFromRemote(trips: PurchaseTrip[]): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.PURCHASES, JSON.stringify(trips));
+    } catch {}
+  }
+
   createPurchaseTrip(
     title: string,
     initialCash: number,
@@ -2577,6 +2604,12 @@ class StorageService {
     } catch (e) {
       console.error('Failed to save products stock:', e);
     }
+  }
+
+  saveProductsFromRemote(products: ProductStockItem[]): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(products));
+    } catch {}
   }
 
   saveProduct(product: ProductStockItem): void {
@@ -3582,7 +3615,7 @@ class StorageService {
     const list = this.getShiftSessions();
     const session: ShiftRegisterSession = {
       id: `shift-${Date.now()}`,
-      counterName: counterName || 'COUNTER 01',
+      counterName: counterName || '',
       cashierName: cashierName || 'Counter Staff',
       operatorCode: operatorCode || 'OP-01',
       openedAt: Date.now(),

@@ -910,11 +910,6 @@ export class ThermalPrinterService {
       lines.push(padBetween('REASON:', bill.returnReason.slice(0, width === 48 ? 36 : 20)));
     }
 
-    const activeCounter = (bill.counterName || settings.counterNumber || '').replace(/[^\x20-\x7E]/g, '').trim();
-    if (activeCounter) {
-      lines.push(padBetween('COUNTER:', activeCounter.slice(0, width === 48 ? 28 : 18)));
-    }
-
     // Cashier / Operator tagging (Vishal Mega Mart / Supermarket style)
     if (bill.cashierName && bill.cashierName.trim()) {
       const cleanCashier = bill.cashierName.replace(/[^\x20-\x7E]/g, '').trim() || bill.cashierName.trim();
@@ -2279,7 +2274,6 @@ export class ThermalPrinterService {
       padCenter(summary.reportType ? `*** ${summary.reportType} ***` : '*** CASHIER SHIFT REPORT ***'),
       padCenter(storeName),
       doubleDiv,
-      padBetween('COUNTER:', summary.counterName || settings.counterNumber || 'COUNTER 01'),
       padBetween('OPERATOR:', `${summary.cashierName} (${summary.operatorCode})`.slice(0, width - 10)),
       padBetween('DATE & TIME:', `${summary.date} ${summary.time}`),
       divider,

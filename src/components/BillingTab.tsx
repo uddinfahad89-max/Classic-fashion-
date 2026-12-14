@@ -2061,7 +2061,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
 
     const heldSubtotal = itemsToHold.reduce((s, it) => s + (Number(it.total) || 0), 0);
     storageService.saveHeldBill({
-      counterName: settings.counterNumber || 'COUNTER 01',
+      counterName: '',
       cashierName: activeCashierName,
       customerName: customerName.trim() || undefined,
       customerPhone: customerPhone.trim() || undefined,
@@ -2110,7 +2110,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     if (billItems.length > 0) {
       const currentSub = billItems.reduce((s, it) => s + (Number(it.total) || 0), 0);
       storageService.saveHeldBill({
-        counterName: settings.counterNumber || 'COUNTER 01',
+        counterName: '',
         cashierName: activeCashierName,
         customerName: customerName.trim() || undefined,
         customerPhone: customerPhone.trim() || undefined,
@@ -2510,7 +2510,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       customerPhone: customerPhone.trim() || undefined,
       cashierName: activeCashierName,
       cashierId: activeOperatorCode,
-      counterName: settings.counterNumber?.trim() || 'COUNTER 01',
+      counterName: undefined,
       userId: userProfile?.ownerEmail || userProfile?.email || (typeof window !== 'undefined' ? localStorage.getItem('thermal_pos_store_owner_email') : '') || 'uddinfahad89@gmail.com',
       storeId: userProfile?.storeId || userProfile?.shopId || 'classic-fashion',
       items: finalItems,

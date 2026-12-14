@@ -275,6 +275,9 @@ export default function App() {
     setProducts(storageService.getProducts());
     setSettings(currentSettings);
     setUserProfile(prof);
+    if (firebaseService.isConfigured()) {
+      firebaseService.initAuthListener();
+    }
 
     // If launched via QR deep link (?scanRoom=XXXXXX), open Mobile Scanner immediately without blocking onboarding
     if (deepLinkScanRoom) {
@@ -499,7 +502,7 @@ export default function App() {
         (typeof window !== 'undefined' ? localStorage.getItem('thermal_pos_store_owner_email') : '') ||
         'uddinfahad89@gmail.com';
 
-      // Live check with Firebase Firestore for staff/owner bills, products & barcodes
+      // Live check with Firebase Firestore for staff/owner bills, products, barcodes, dues & cashbook
       if (firebaseService.isConfigured()) {
         firebaseService.fetchInvoices(ownerEmail).then((fbBills) => {
           if (fbBills && fbBills.length > 0) {
@@ -516,7 +519,7 @@ export default function App() {
               const merged = Array.from(map.values()).sort(
                 (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
               );
-              storageService.saveBills(merged);
+              storageService.saveBillsFromRemote(merged);
               return merged;
             });
           }
@@ -545,7 +548,40 @@ export default function App() {
             const deletedProdIds = storageService.getDeletedProductIds();
             setProducts((prev) => {
               const merged = mergeStoreCatalog(prev, fbProds || [], deletedProdIds);
-              storageService.saveProducts(merged);
+              storageService.saveProductsFromRemote(merged);
+              return merged;
+            });
+          }
+        }).catch(() => {});
+
+        firebaseService.fetchCustomerDues(ownerEmail).then((fbDues) => {
+          if (fbDues && fbDues.length > 0) {
+            setCustomerDues((prev) => {
+              const map = new Map<string, CustomerDue>();
+              for (const d of prev) map.set(d.id, d);
+              for (const d of fbDues) {
+                const existing = map.get(d.id);
+                if (!existing || (d.lastUpdated || 0) >= (existing.lastUpdated || 0)) {
+                  map.set(d.id, d);
+                }
+              }
+              const merged = Array.from(map.values()).sort((a, b) => (b.lastUpdated || 0) - (a.lastUpdated || 0));
+              storageService.saveCustomerDuesFromRemote(merged);
+              return merged;
+            });
+          }
+        }).catch(() => {});
+
+        firebaseService.fetchCashEntries(ownerEmail).then((fbCash) => {
+          if (fbCash && fbCash.length > 0) {
+            setCashEntries((prev) => {
+              const map = new Map<string, CashEntry>();
+              for (const c of prev) map.set(c.id, c);
+              for (const c of fbCash) {
+                map.set(c.id, c);
+              }
+              const merged = Array.from(map.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+              storageService.saveCashEntriesFromRemote(merged);
               return merged;
             });
           }
@@ -683,91 +719,189 @@ export default function App() {
     if (!firebaseService.isConfigured()) return;
 
     let cancelled = false;
-    // Warm linked staff email list so snapshot filters recognize products/barcodes created by ANY linked staff email
-    void firebaseService.getStoreLinkedStaffEmails(activeStoreOwnerKey);
+    let unsubInvoices = () => {};
+    let unsubProducts = () => {};
+    let unsubBarcodes = () => {};
+    let unsubCustomerDues = () => {};
+    let unsubCashEntries = () => {};
+    let unsubPurchaseTrips = () => {};
 
-    const unsubInvoices = firebaseService.subscribeInvoices(
-      activeStoreOwnerKey,
-      (remoteBills) => {
-        if (cancelled || !remoteBills || remoteBills.length === 0) return;
-        setBills((prevBills) => {
+    const attachLiveListeners = () => {
+      if (cancelled) return;
+      // Warm linked staff email list so snapshot filters recognize docs created by any linked staff email
+      void firebaseService.getStoreLinkedStaffEmails(activeStoreOwnerKey);
+
+      unsubInvoices = firebaseService.subscribeInvoices(
+        activeStoreOwnerKey,
+        (remoteBills, remoteDeletedIds) => {
+          if (cancelled) return;
+          if (Array.isArray(remoteDeletedIds) && remoteDeletedIds.length > 0) {
+            for (const delId of remoteDeletedIds) {
+              storageService.markBillAsDeleted(delId);
+            }
+          }
           const deletedIds = storageService.getDeletedBillIds();
-          const cleanRemote = remoteBills.filter((b) => !deletedIds.has(b.id) && !b.isDeleted);
-          const map = new Map<string, BillInvoice>();
-          for (const b of cleanRemote) map.set(b.id, b);
-          for (const b of prevBills) {
-            if (!deletedIds.has(b.id) && !b.isDeleted && !map.has(b.id)) {
-              map.set(b.id, b);
+          setBills((prevBills) => {
+            const cleanRemote = (remoteBills || []).filter(
+              (b) => !deletedIds.has(b.id) && !deletedIds.has(b.invoiceNo || '') && !b.isDeleted
+            );
+            const map = new Map<string, BillInvoice>();
+            for (const b of cleanRemote) map.set(b.id, b);
+            for (const b of prevBills) {
+              if (!deletedIds.has(b.id) && !deletedIds.has(b.invoiceNo || '') && !b.isDeleted && !map.has(b.id)) {
+                map.set(b.id, b);
+              }
+            }
+            const merged = Array.from(map.values()).sort(
+              (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
+            );
+            storageService.saveBillsFromRemote(merged);
+            return merged;
+          });
+        }
+      );
+
+      unsubProducts = firebaseService.subscribeProducts(
+        activeStoreOwnerKey,
+        (remoteProducts, remoteDeletedIds) => {
+          if (cancelled) return;
+          if (Array.isArray(remoteDeletedIds) && remoteDeletedIds.length > 0) {
+            for (const delId of remoteDeletedIds) {
+              storageService.markProductAsDeleted(delId);
             }
           }
-          const merged = Array.from(map.values()).sort(
-            (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
-          );
-          storageService.saveBills(merged);
-          return merged;
-        });
-      }
-    );
-
-    const unsubProducts = firebaseService.subscribeProducts(
-      activeStoreOwnerKey,
-      (remoteProducts) => {
-        if (cancelled) return;
-        const deletedProdIds = storageService.getDeletedProductIds();
-        setProducts((prevProds) => {
-          const merged = mergeStoreCatalog(prevProds, remoteProducts || [], deletedProdIds);
-          storageService.saveProducts(merged);
-          return merged;
-        });
-      }
-    );
-
-    const unsubBarcodes = firebaseService.subscribeBarcodes(
-      activeStoreOwnerKey,
-      (remoteBarcodes) => {
-        if (cancelled || !remoteBarcodes) return;
-        const existingBc = storageService.getSyncedBarcodes();
-        const bcMap = new Map<string, any>();
-        for (const b of existingBc) {
-          if (b && !b.isDeleted && b.barcode) {
-            bcMap.set(b.barcode.trim().toLowerCase(), b);
-          }
+          const deletedProdIds = storageService.getDeletedProductIds();
+          setProducts((prevProds) => {
+            const merged = mergeStoreCatalog(prevProds, remoteProducts || [], deletedProdIds);
+            storageService.saveProductsFromRemote(merged);
+            return merged;
+          });
         }
-        for (const b of remoteBarcodes) {
-          if (b && !b.isDeleted && b.barcode) {
-            const key = b.barcode.trim().toLowerCase();
-            const prev = bcMap.get(key);
-            const prevUpdated = Number(prev?.updatedAt || 0);
-            const nextUpdated = Number(b.updatedAt || 0);
-            const prevPrice = Number(prev?.price || 0);
-            const nextPrice = Number(b.price || 0);
-            if (
-              !prev ||
-              (nextUpdated >= prevUpdated && (nextPrice > 0 || prevPrice <= 0)) ||
-              (prevPrice <= 0 && nextPrice > 0)
-            ) {
-              bcMap.set(key, b);
+      );
+
+      unsubBarcodes = firebaseService.subscribeBarcodes(
+        activeStoreOwnerKey,
+        (remoteBarcodes) => {
+          if (cancelled || !remoteBarcodes) return;
+          const existingBc = storageService.getSyncedBarcodes();
+          const bcMap = new Map<string, any>();
+          for (const b of existingBc) {
+            if (b && !b.isDeleted && b.barcode) {
+              bcMap.set(b.barcode.trim().toLowerCase(), b);
             }
           }
-        }
-        storageService.saveSyncedBarcodes(Array.from(bcMap.values()));
+          for (const b of remoteBarcodes) {
+            if (b && !b.isDeleted && b.barcode) {
+              const key = b.barcode.trim().toLowerCase();
+              const prev = bcMap.get(key);
+              const prevUpdated = Number(prev?.updatedAt || 0);
+              const nextUpdated = Number(b.updatedAt || 0);
+              const prevPrice = Number(prev?.price || 0);
+              const nextPrice = Number(b.price || 0);
+              if (
+                !prev ||
+                (nextUpdated >= prevUpdated && (nextPrice > 0 || prevPrice <= 0)) ||
+                (prevPrice <= 0 && nextPrice > 0)
+              ) {
+                bcMap.set(key, b);
+              }
+            }
+          }
+          storageService.saveSyncedBarcodes(Array.from(bcMap.values()));
 
-        // Also trigger product state reconciliation so any open BillingTab gets new prices/barcodes right away
-        setProducts((prevProds) => {
-          const merged = mergeStoreCatalog(prevProds, []);
-          storageService.saveProducts(merged);
-          return merged;
-        });
-      }
-    );
+          setProducts((prevProds) => {
+            const merged = mergeStoreCatalog(prevProds, []);
+            storageService.saveProductsFromRemote(merged);
+            return merged;
+          });
+        }
+      );
+
+      unsubCustomerDues = firebaseService.subscribeCustomerDues(
+        activeStoreOwnerKey,
+        (remoteDues, remoteDeletedIds) => {
+          if (cancelled) return;
+          const deletedSet = new Set(remoteDeletedIds || []);
+          setCustomerDues((prevDues) => {
+            const map = new Map<string, CustomerDue>();
+            for (const d of prevDues) {
+              if (!deletedSet.has(d.id)) map.set(d.id, d);
+            }
+            for (const d of remoteDues || []) {
+              const existing = map.get(d.id);
+              if (!existing || (d.lastUpdated || 0) >= (existing.lastUpdated || 0)) {
+                map.set(d.id, d);
+              }
+            }
+            const merged = Array.from(map.values()).sort(
+              (a, b) => (b.lastUpdated || 0) - (a.lastUpdated || 0)
+            );
+            storageService.saveCustomerDuesFromRemote(merged);
+            return merged;
+          });
+        }
+      );
+
+      unsubCashEntries = firebaseService.subscribeCashEntries(
+        activeStoreOwnerKey,
+        (remoteCash, remoteDeletedIds) => {
+          if (cancelled) return;
+          const deletedSet = new Set(remoteDeletedIds || []);
+          setCashEntries((prevCash) => {
+            const map = new Map<string, CashEntry>();
+            for (const c of prevCash) {
+              if (!deletedSet.has(c.id)) map.set(c.id, c);
+            }
+            for (const c of remoteCash || []) {
+              map.set(c.id, c);
+            }
+            const merged = Array.from(map.values()).sort(
+              (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
+            );
+            storageService.saveCashEntriesFromRemote(merged);
+            return merged;
+          });
+        }
+      );
+
+      unsubPurchaseTrips = firebaseService.subscribePurchaseTrips(
+        activeStoreOwnerKey,
+        (remoteTrips, remoteDeletedIds) => {
+          if (cancelled) return;
+          const deletedSet = new Set(remoteDeletedIds || []);
+          setPurchaseTrips((prevTrips) => {
+            const map = new Map<string, PurchaseTrip>();
+            for (const t of prevTrips) {
+              if (!deletedSet.has(t.id)) map.set(t.id, t);
+            }
+            for (const t of remoteTrips || []) {
+              map.set(t.id, t);
+            }
+            const merged = Array.from(map.values()).sort(
+              (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
+            );
+            storageService.savePurchaseTripsFromRemote(merged);
+            return merged;
+          });
+        }
+      );
+    };
+
+    // Ensure Firebase Auth session is active before attaching live listeners, with fast fallback
+    firebaseService.ensureAuthenticated().finally(() => {
+      attachLiveListeners();
+    });
 
     return () => {
       cancelled = true;
       unsubInvoices();
       unsubProducts();
       unsubBarcodes();
+      unsubCustomerDues();
+      unsubCashEntries();
+      unsubPurchaseTrips();
     };
-  }, [userProfile.isLoggedIn, activeStoreOwnerKey]);
+  }, [userProfile.isLoggedIn, userProfile.email, activeStoreOwnerKey]);
 
   // Priority 60: If exit confirmation dialog is open, pressing Back again immediately exits
   useBackHandler(
@@ -1903,7 +2037,7 @@ export default function App() {
       customerPhone: payload.originalBill.customerPhone,
       cashierName: activeCashier,
       cashierId: userProfile.operatorCode || 'OP-01',
-      counterName: settings.counterNumber?.trim() || 'COUNTER 01',
+      counterName: undefined,
       userId: userProfile?.ownerEmail || userProfile?.email || 'uddinfahad89@gmail.com',
       storeId: userProfile?.storeId || userProfile?.shopId || 'classic-fashion',
       items: payload.returnedItems,

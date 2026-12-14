@@ -81,7 +81,7 @@ export const ShiftRegisterModal: React.FC<ShiftRegisterModalProps> = ({
 
   const cashierName = storageService.getActiveCashierName(userProfile, settings);
   const operatorCode = userProfile.operatorCode || 'OP-01';
-  const counterName = settings.counterNumber?.trim() || 'COUNTER 01';
+  const counterName = '';
 
   const hideCurrency =
     settings.hideCurrencySymbol ||
@@ -337,13 +337,13 @@ export const ShiftRegisterModal: React.FC<ShiftRegisterModalProps> = ({
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-bold truncate">
                 {txt(
-                  'কাউন্টার ক্যাশ রেজিস্টার ও শিফট (X / Z-Report)',
-                  'Counter Cash Register & Shift (X / Z-Report)',
-                  'काउंटर कैश रजिस्टर और शिफ्ट'
+                  'ক্যাশ রেজিস্টার ও শিফট (X / Z-Report)',
+                  'Cash Register & Shift (X / Z-Report)',
+                  'कैश रजिस्टर और शिफ्ट'
                 )}
               </h3>
               <p className="text-[11px] text-stone-300 font-mono truncate">
-                {counterName} • {cashierName} ({operatorCode})
+                {cashierName} ({operatorCode})
               </p>
             </div>
           </div>
@@ -424,8 +424,7 @@ export const ShiftRegisterModal: React.FC<ShiftRegisterModalProps> = ({
                   </div>
                   <p className="text-xs text-stone-600 mt-1">
                     {txt('ক্যাশিয়ার:', 'Cashier:', 'कैशियर:')}{' '}
-                    <strong className="text-stone-900">{activeShift.cashierName}</strong> •{' '}
-                    {activeShift.counterName}
+                    <strong className="text-stone-900">{activeShift.cashierName}</strong>
                   </p>
                 </div>
 
@@ -628,7 +627,7 @@ export const ShiftRegisterModal: React.FC<ShiftRegisterModalProps> = ({
                     >
                       <div className="min-w-0">
                         <div className="font-bold text-stone-900 truncate">
-                          {sh.counterName} • {sh.cashierName}
+                          {sh.cashierName}
                         </div>
                         <div className="text-[11px] text-stone-500 font-mono">
                           {formatDateTime(sh.openedAt)} →{' '}

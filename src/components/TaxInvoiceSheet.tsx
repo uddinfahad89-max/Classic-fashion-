@@ -425,12 +425,6 @@ export const TaxInvoiceSheet: React.FC<TaxInvoiceSheetProps> = ({
             <span className="font-extrabold text-stone-900">#{bill.invoiceNo}</span>
           </div>
           <div>Date: {formattedDate}</div>
-          {(bill.counterName || settings.counterNumber) && (
-            <div className="text-xs sm:text-sm font-semibold text-stone-700">
-              {isBn ? 'কাউন্টার:' : 'Counter:'}{' '}
-              <span className="font-bold text-stone-900">{bill.counterName || settings.counterNumber}</span>
-            </div>
-          )}
           {bill.cashierName && (
             <div className="text-xs sm:text-sm font-semibold text-stone-700">
               {isBn ? 'ক্যাশিয়ার:' : 'Cashier:'} <span className="font-bold text-stone-900">{bill.cashierName}{bill.cashierId ? ` (${bill.cashierId})` : ''}</span>

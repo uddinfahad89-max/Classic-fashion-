@@ -1081,11 +1081,7 @@ class FirebaseService {
     try {
       await this.ensureAuthenticated();
       const activeProf = storageService.getUserProfile();
-      const ownerEmail =
-        activeProf.ownerEmail ||
-        (typeof window !== 'undefined' ? localStorage.getItem('thermal_pos_store_owner_email') : '') ||
-        MASTER_ADMIN_EMAIL;
-      const effectiveOwner = (ownerEmail && ownerEmail.includes('@') ? ownerEmail : MASTER_ADMIN_EMAIL).trim().toLowerCase();
+      const effectiveOwner = this.getEffectiveUserId(userId);
 
       const activeCashier = storageService.getActiveCashierName(activeProf);
       const cashierName = invoice.cashierName || (activeCashier !== 'Counter Staff' ? activeCashier : activeProf.name || '');
@@ -1321,10 +1317,10 @@ class FirebaseService {
     }
   }
 
-  // Real-time Firestore Live Subscription: Automatically receive new staff/owner invoices instantly
+  // Real-time Firestore Live Subscription: Automatically receive new/updated/deleted staff/owner invoices instantly
   subscribeInvoices(
     userId: string | undefined,
-    onUpdate: (bills: BillInvoice[]) => void
+    onUpdate: (bills: BillInvoice[], remoteDeletedIds?: string[]) => void
   ): () => void {
     try {
       const targetOwner = this.getEffectiveUserId(userId);
@@ -1344,10 +1340,9 @@ class FirebaseService {
           }
 
           const map = new Map<string, BillInvoice>();
+          const remoteDeleted: string[] = [];
           snap.forEach((d) => {
             const b = d.data() as any;
-            if (b.isDeleted || deletedSet.has(b.id) || deletedSet.has(b.invoiceNo || '')) return;
-
             const owners = [b.ownerEmail, b.storeOwnerEmail, b.storeId, b.shopId, b.userId, b.userEmail, b.staffEmail]
               .filter(Boolean)
               .map((x: string) => String(x).trim().toLowerCase());
@@ -1355,15 +1350,23 @@ class FirebaseService {
               owners.some((o) => linkedEmails.has(o)) ||
               (isMasterStore && owners.length === 0);
 
-            if (belongsToStore) {
-              map.set(d.id, b as BillInvoice);
+            if (!belongsToStore) return;
+
+            if (b.isDeleted) {
+              if (b.id) remoteDeleted.push(String(b.id));
+              if (b.invoiceNo) remoteDeleted.push(String(b.invoiceNo));
+              remoteDeleted.push(d.id);
+              return;
             }
+            if (deletedSet.has(b.id) || deletedSet.has(b.invoiceNo || '')) return;
+
+            map.set(d.id, b as BillInvoice);
           });
 
           const bills = Array.from(map.values()).sort(
             (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
           );
-          onUpdate(bills);
+          onUpdate(bills, remoteDeleted);
         },
         (err) => {
           if (String(err?.message || '').includes('Missing or insufficient permissions')) {
@@ -1381,7 +1384,7 @@ class FirebaseService {
   // Real-time Firestore Live Subscription for Products (Owner <-> All Linked Staff Accounts)
   subscribeProducts(
     userId: string | undefined,
-    onUpdate: (products: ProductStockItem[]) => void
+    onUpdate: (products: ProductStockItem[], remoteDeletedIds?: string[]) => void
   ): () => void {
     try {
       const targetOwner = this.getEffectiveUserId(userId);
@@ -1401,10 +1404,9 @@ class FirebaseService {
           }
 
           const map = new Map<string, ProductStockItem>();
+          const remoteDeleted: string[] = [];
           snap.forEach((d) => {
             const p = d.data() as any;
-            if (p.isDeleted === true || deletedProdSet.has(p.id)) return;
-
             const owners = [p.ownerEmail, p.storeId, p.shopId, p.userId, p.userEmail, p.email, p.createdByEmail]
               .filter(Boolean)
               .map((x: string) => String(x).trim().toLowerCase());
@@ -1412,12 +1414,19 @@ class FirebaseService {
               owners.some((o) => linkedEmails.has(o)) ||
               (isMasterStore && (owners.length === 0 || owners.includes('anonymous')));
 
-            if (belongsToStore) {
-              map.set(d.id, p as ProductStockItem);
+            if (!belongsToStore) return;
+
+            if (p.isDeleted === true) {
+              if (p.id) remoteDeleted.push(String(p.id));
+              remoteDeleted.push(d.id);
+              return;
             }
+            if (deletedProdSet.has(p.id)) return;
+
+            map.set(d.id, p as ProductStockItem);
           });
 
-          onUpdate(Array.from(map.values()));
+          onUpdate(Array.from(map.values()), remoteDeleted);
         },
         (err) => {
           if (String(err?.message || '').includes('Missing or insufficient permissions')) {
@@ -1474,6 +1483,153 @@ class FirebaseService {
       );
     } catch (e) {
       console.warn('Failed to start Firestore barcodes listener:', e);
+      return () => {};
+    }
+  }
+
+  // Real-time Firestore Live Subscription for Customer Dues (বাকি খাতা)
+  subscribeCustomerDues(
+    userId: string | undefined,
+    onUpdate: (dues: CustomerDue[], remoteDeletedIds?: string[]) => void
+  ): () => void {
+    try {
+      const targetOwner = this.getEffectiveUserId(userId);
+      const duesRef = collection(db, 'customer_dues');
+      return onSnapshot(
+        duesRef,
+        (snap) => {
+          const linkedEmails = this.getLocalLinkedEmailsSet(targetOwner);
+          const isMasterStore = targetOwner === MASTER_ADMIN_EMAIL.toLowerCase();
+          const map = new Map<string, CustomerDue>();
+          const remoteDeleted: string[] = [];
+
+          snap.forEach((d) => {
+            const due = d.data() as any;
+            const owners = [due.ownerEmail, due.storeOwnerEmail, due.storeId, due.shopId, due.userId, due.userEmail, due.email]
+              .filter(Boolean)
+              .map((x: string) => String(x).trim().toLowerCase());
+            const belongsToStore =
+              owners.some((o) => linkedEmails.has(o)) ||
+              (isMasterStore && owners.length === 0);
+
+            if (!belongsToStore) return;
+            if (due.isDeleted === true) {
+              if (due.id) remoteDeleted.push(String(due.id));
+              remoteDeleted.push(d.id);
+              return;
+            }
+            map.set(d.id, due as CustomerDue);
+          });
+
+          onUpdate(
+            Array.from(map.values()).sort((a, b) => (b.lastUpdated || 0) - (a.lastUpdated || 0)),
+            remoteDeleted
+          );
+        },
+        (err) => {
+          console.warn('Firebase subscribeCustomerDues listener notice:', err);
+        }
+      );
+    } catch (e) {
+      console.warn('Failed to start Firestore customer_dues listener:', e);
+      return () => {};
+    }
+  }
+
+  // Real-time Firestore Live Subscription for Cashbook Entries (দিনবই / ক্যাশ)
+  subscribeCashEntries(
+    userId: string | undefined,
+    onUpdate: (entries: CashEntry[], remoteDeletedIds?: string[]) => void
+  ): () => void {
+    try {
+      const targetOwner = this.getEffectiveUserId(userId);
+      const cashRef = collection(db, 'cash_entries');
+      return onSnapshot(
+        cashRef,
+        (snap) => {
+          const linkedEmails = this.getLocalLinkedEmailsSet(targetOwner);
+          const isMasterStore = targetOwner === MASTER_ADMIN_EMAIL.toLowerCase();
+          const map = new Map<string, CashEntry>();
+          const remoteDeleted: string[] = [];
+
+          snap.forEach((d) => {
+            const c = d.data() as any;
+            const owners = [c.ownerEmail, c.storeOwnerEmail, c.storeId, c.shopId, c.userId, c.userEmail, c.email]
+              .filter(Boolean)
+              .map((x: string) => String(x).trim().toLowerCase());
+            const belongsToStore =
+              owners.some((o) => linkedEmails.has(o)) ||
+              (isMasterStore && owners.length === 0);
+
+            if (!belongsToStore) return;
+            if (c.isDeleted === true) {
+              if (c.id) remoteDeleted.push(String(c.id));
+              remoteDeleted.push(d.id);
+              return;
+            }
+            map.set(d.id, c as CashEntry);
+          });
+
+          onUpdate(
+            Array.from(map.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)),
+            remoteDeleted
+          );
+        },
+        (err) => {
+          console.warn('Firebase subscribeCashEntries listener notice:', err);
+        }
+      );
+    } catch (e) {
+      console.warn('Failed to start Firestore cash_entries listener:', e);
+      return () => {};
+    }
+  }
+
+  // Real-time Firestore Live Subscription for Purchase Trips
+  subscribePurchaseTrips(
+    userId: string | undefined,
+    onUpdate: (trips: PurchaseTrip[], remoteDeletedIds?: string[]) => void
+  ): () => void {
+    try {
+      const targetOwner = this.getEffectiveUserId(userId);
+      const tripsRef = collection(db, 'purchase_trips');
+      return onSnapshot(
+        tripsRef,
+        (snap) => {
+          const linkedEmails = this.getLocalLinkedEmailsSet(targetOwner);
+          const isMasterStore = targetOwner === MASTER_ADMIN_EMAIL.toLowerCase();
+          const map = new Map<string, PurchaseTrip>();
+          const remoteDeleted: string[] = [];
+
+          snap.forEach((d) => {
+            const t = d.data() as any;
+            const owners = [t.ownerEmail, t.storeOwnerEmail, t.storeId, t.shopId, t.userId, t.userEmail, t.email]
+              .filter(Boolean)
+              .map((x: string) => String(x).trim().toLowerCase());
+            const belongsToStore =
+              owners.some((o) => linkedEmails.has(o)) ||
+              (isMasterStore && owners.length === 0);
+
+            if (!belongsToStore) return;
+            if (t.isDeleted === true) {
+              if (t.id) remoteDeleted.push(String(t.id));
+              remoteDeleted.push(d.id);
+              return;
+            }
+            map.set(d.id, t as PurchaseTrip);
+          });
+
+          onUpdate(
+            Array.from(map.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)),
+            remoteDeleted
+          );
+        },
+        (err) => {
+          console.warn('Firebase subscribePurchaseTrips listener notice:', err);
+        }
+      );
+    } catch (e) {
+      console.warn('Failed to start Firestore purchase_trips listener:', e);
       return () => {};
     }
   }
@@ -1769,6 +1925,8 @@ class FirebaseService {
         userId: uid,
         userEmail: uid,
         email: uid,
+        ownerEmail: uid,
+        storeOwnerEmail: uid,
         shopId: shopId || uid,
         storeId: shopId || uid,
         isDeleted: Boolean(entry.isDeleted),
@@ -1901,6 +2059,8 @@ class FirebaseService {
         userId: uid,
         userEmail: uid,
         email: uid,
+        ownerEmail: uid,
+        storeOwnerEmail: uid,
         shopId: shopId || uid,
         storeId: shopId || uid,
         isDeleted: Boolean(due.isDeleted),
@@ -2031,6 +2191,8 @@ class FirebaseService {
         userId: uid,
         userEmail: uid,
         email: uid,
+        ownerEmail: uid,
+        storeOwnerEmail: uid,
         shopId: shopId || uid,
         storeId: shopId || uid,
         isDeleted: Boolean(trip.isDeleted),
