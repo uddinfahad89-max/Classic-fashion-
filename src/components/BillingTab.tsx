@@ -2501,7 +2501,7 @@ export const BillingTab: React.FC<BillingTabProps> = ({
         : 0;
 
     const bill: BillInvoice = {
-      id: 'inv-' + Date.now(),
+      id: 'inv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
       invoiceNo: finalInvoiceNo,
       date: dateFormatted,
       time: timeFormatted,

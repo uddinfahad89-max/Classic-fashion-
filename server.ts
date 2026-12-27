@@ -515,9 +515,11 @@ app.post('/api/vault/sync', (req, res) => {
       lastActive: Date.now(),
     };
 
-    // 1. Smart Merge Bills: Strictly honor deleted bills and tombstones
-    const incomingDeletedBills = Array.isArray(incomingVault.deletedBillIds) ? incomingVault.deletedBillIds : [];
-    const existingDeletedBills = Array.isArray(existingCanonical?.deletedBillIds) ? existingCanonical.deletedBillIds : [];
+    // 1. Smart Merge Bills: Strictly honor unique deleted bill IDs (never invoice numbers)
+    const isUniqueBillId = (val: any) =>
+      typeof val === 'string' && val.trim().length > 0 && !/^#?(?:INV[-_\s]?)?\d{1,7}$/i.test(val.trim());
+    const incomingDeletedBills = (Array.isArray(incomingVault.deletedBillIds) ? incomingVault.deletedBillIds : []).filter(isUniqueBillId);
+    const existingDeletedBills = (Array.isArray(existingCanonical?.deletedBillIds) ? existingCanonical.deletedBillIds : []).filter(isUniqueBillId);
     const deletedBills = new Set([...incomingDeletedBills, ...existingDeletedBills]);
 
     const incomingDeletedProds = Array.isArray(incomingVault.deletedProductIds) ? incomingVault.deletedProductIds : [];

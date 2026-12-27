@@ -1158,21 +1158,21 @@ class FirebaseService {
         { merge: true }
       );
 
-      // Also mark docs matching invoiceNo if differing
-      if (invoiceNo && invoiceNo !== id) {
-        try {
-          const invoicesRef = collection(db, 'invoices');
-          const q2 = query(invoicesRef, where('invoiceNo', '==', invoiceNo));
-          const snap2 = await getDocs(q2);
-          for (const d of snap2.docs) {
+      // Also mark any mirrored doc with the exact same unique bill id (never by invoiceNo)
+      try {
+        const invoicesRef = collection(db, 'invoices');
+        const q2 = query(invoicesRef, where('id', '==', id));
+        const snap2 = await getDocs(q2);
+        for (const d of snap2.docs) {
+          if (d.id !== id) {
             await setDoc(
               d.ref,
               { isDeleted: true, deletedAt: now, deletedBy: by, updatedAt: now },
               { merge: true }
             );
           }
-        } catch {}
-      }
+        }
+      } catch {}
 
       return true;
     } catch (e) {
@@ -1210,14 +1210,13 @@ class FirebaseService {
 
       await setDoc(invoiceRef, sanitizeFirestorePayload(updatePayload), { merge: true });
 
-      // If bill has invoiceNo or id matches, unmark in related Firestore docs
-      const invNo = bill?.invoiceNo || (id.startsWith('inv-') ? undefined : id);
-      if (invNo) {
-        try {
-          const invoicesRef = collection(db, 'invoices');
-          const q2 = query(invoicesRef, where('invoiceNo', '==', invNo));
-          const snap2 = await getDocs(q2);
-          for (const d of snap2.docs) {
+      // Also unmark any mirrored doc with the exact same unique bill id
+      try {
+        const invoicesRef = collection(db, 'invoices');
+        const q2 = query(invoicesRef, where('id', '==', id));
+        const snap2 = await getDocs(q2);
+        for (const d of snap2.docs) {
+          if (d.id !== id) {
             await setDoc(
               d.ref,
               {
@@ -1230,18 +1229,16 @@ class FirebaseService {
               { merge: true }
             );
           }
-        } catch {}
-      }
+        }
+      } catch {}
 
-      // Remove from local tombstone if present
+      // Remove unique bill ID from local tombstone if present
       try {
         if (typeof window !== 'undefined') {
           const raw = localStorage.getItem('thermal_pos_deleted_bill_ids_v1');
           if (raw) {
             const arr = JSON.parse(raw);
-            const filtered = arr.filter(
-              (x: string) => x !== id && (bill?.invoiceNo ? x !== bill.invoiceNo : true)
-            );
+            const filtered = arr.filter((x: string) => x !== id);
             localStorage.setItem('thermal_pos_deleted_bill_ids_v1', JSON.stringify(filtered));
           }
         }
@@ -1298,7 +1295,12 @@ class FirebaseService {
       let deletedSet: Set<string>;
       try {
         const raw = typeof window !== 'undefined' ? localStorage.getItem('thermal_pos_deleted_bill_ids_v1') : null;
-        deletedSet = raw ? new Set(JSON.parse(raw)) : new Set();
+        const parsed = raw ? JSON.parse(raw) : [];
+        deletedSet = new Set(
+          (Array.isArray(parsed) ? parsed : []).filter(
+            (x: any) => typeof x === 'string' && !/^#?(?:INV[-_\s]?)?\d{1,7}$/i.test(x.trim())
+          )
+        );
       } catch {
         deletedSet = new Set();
       }
@@ -1334,7 +1336,12 @@ class FirebaseService {
           let deletedSet: Set<string>;
           try {
             const raw = typeof window !== 'undefined' ? localStorage.getItem('thermal_pos_deleted_bill_ids_v1') : null;
-            deletedSet = raw ? new Set(JSON.parse(raw)) : new Set();
+            const parsed = raw ? JSON.parse(raw) : [];
+            deletedSet = new Set(
+              (Array.isArray(parsed) ? parsed : []).filter(
+                (x: any) => typeof x === 'string' && !/^#?(?:INV[-_\s]?)?\d{1,7}$/i.test(x.trim())
+              )
+            );
           } catch {
             deletedSet = new Set();
           }
@@ -1353,12 +1360,13 @@ class FirebaseService {
             if (!belongsToStore) return;
 
             if (b.isDeleted) {
-              if (b.id) remoteDeleted.push(String(b.id));
-              if (b.invoiceNo) remoteDeleted.push(String(b.invoiceNo));
+              if (b.id && !/^#?(?:INV[-_\s]?)?\d{1,7}$/i.test(String(b.id).trim())) {
+                remoteDeleted.push(String(b.id));
+              }
               remoteDeleted.push(d.id);
               return;
             }
-            if (deletedSet.has(b.id) || deletedSet.has(b.invoiceNo || '')) return;
+            if (deletedSet.has(b.id) || deletedSet.has(d.id)) return;
 
             map.set(d.id, b as BillInvoice);
           });

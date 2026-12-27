@@ -351,26 +351,24 @@ class StorageService {
           });
 
           const settings = this.getSettings();
-          const prefix = settings.invoicePrefix !== undefined ? settings.invoicePrefix : '';
-          const reseq = this.resequenceBillsInternal(healed, prefix);
-          const finalBills = reseq.bills;
-          if (reseq.changed) {
-            needsResave = true;
-          }
 
-          // Keep settings.nextInvoiceNumber synced with actual bill count + 1
-          const expectedNext = finalBills.length + 1;
-          if (settings.nextInvoiceNumber !== expectedNext) {
-            settings.nextInvoiceNumber = expectedNext;
-            localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
-          }
-
+          // Keep settings.nextInvoiceNumber strictly >= (maxExistingNum + 1, activeBills.length + 1)
           const deletedSet = this.getDeletedBillIds();
-          const activeBills = finalBills.filter(
+          const activeBills = healed.filter(
             (b) => !deletedSet.has(b.id) && !b.isDeleted
           );
-          if (activeBills.length !== finalBills.length) {
+          if (activeBills.length !== healed.length) {
             needsResave = true;
+          }
+
+          const maxExistingNum = activeBills.reduce((max, b) => {
+            const numPart = parseInt((b.invoiceNo || '').replace(/[^\d]/g, ''), 10);
+            return !isNaN(numPart) && numPart > max ? numPart : max;
+          }, 0);
+          const expectedNext = Math.max(maxExistingNum + 1, activeBills.length + 1);
+          if ((settings.nextInvoiceNumber || 0) < expectedNext) {
+            settings.nextInvoiceNumber = expectedNext;
+            localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
           }
 
           if (needsResave) {
@@ -399,7 +397,7 @@ class StorageService {
         return !isNaN(numPart) && numPart > max ? numPart : max;
       }, 0);
       const expectedNext = Math.max(maxExistingNum + 1, finalBills.length + 1);
-      if (settings.nextInvoiceNumber !== expectedNext) {
+      if ((settings.nextInvoiceNumber || 0) < expectedNext) {
         settings.nextInvoiceNumber = expectedNext;
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
       }
@@ -440,28 +438,8 @@ class StorageService {
       bill.paymentStatus = bill.paymentMethod === 'due' ? 'DUE' : 'PAID';
     }
 
-    // Match strictly by unique bill.id.
-    const existingIndex = bills.findIndex((b) => b.id === bill.id);
-    if (existingIndex >= 0) {
-      if (!bill.invoiceNo || !bill.invoiceNo.trim()) {
-        bill.invoiceNo = bills[existingIndex].invoiceNo || this.getNextInvoiceNumber();
-      }
-      bills[existingIndex] = { ...bills[existingIndex], ...bill };
-    } else {
-      // If invoice number not already provided, assign next sequential number
-      if (!bill.invoiceNo || !bill.invoiceNo.trim()) {
-        bill.invoiceNo = this.getNextInvoiceNumber();
-      }
-      bills.unshift(bill);
-    }
-
-    // Keep up to 500 invoices for durable history
-    if (bills.length > 500) {
-      bills.splice(500);
-    }
-    this.saveBillsList(bills, false);
-
-    // Guaranteed direct backup of this bill to server disk & vault
+    // Stamp cashier & store owner metadata BEFORE persisting locally
+    let backupId = '';
     try {
       const profile = this.getUserProfile();
       const currentSettings = this.getSettings();
@@ -482,30 +460,63 @@ class StorageService {
       const storedOwner =
         (typeof window !== 'undefined' ? localStorage.getItem('thermal_pos_store_owner_email') : '') ||
         'uddinfahad89@gmail.com';
-      const id = isStaff
+      backupId = isStaff
         ? (profile.ownerEmail || profile.storeId || profile.shopId || storedOwner || profile.email)
         : (profile.phone || profile.email || storedOwner);
 
-      if (id) {
+      if (backupId) {
         if (!bill.userId) {
-          bill.userId = id;
+          bill.userId = backupId;
         }
         if (!bill.storeId) {
-          bill.storeId = profile.storeId || id;
+          bill.storeId = profile.storeId || backupId;
         }
+      }
+    } catch {}
 
-        if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    // Match strictly by unique bill.id.
+    const existingIndex = bills.findIndex((b) => b.id === bill.id);
+    if (existingIndex >= 0) {
+      if (!bill.invoiceNo || !bill.invoiceNo.trim()) {
+        bill.invoiceNo = bills[existingIndex].invoiceNo || this.getNextInvoiceNumber();
+      }
+      bills[existingIndex] = { ...bills[existingIndex], ...bill };
+    } else {
+      // If invoice number not already provided, assign next sequential number
+      if (!bill.invoiceNo || !bill.invoiceNo.trim()) {
+        bill.invoiceNo = this.getNextInvoiceNumber();
+      }
+      bills.unshift(bill);
+    }
+
+    // Keep up to 2000 invoices for durable history
+    if (bills.length > 2000) {
+      bills.splice(2000);
+    }
+    this.saveBillsList(bills, false);
+
+    // Guaranteed direct backup of this bill to server disk
+    try {
+      if (backupId && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
           fetch('/api/bills/save', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ identifier: id, bill }),
+            body: JSON.stringify({ identifier: backupId, bill }),
           }).catch((e) => console.warn('Server bill backup notice:', e));
         }
       }
-      this.syncActiveAccountVault();
     } catch {
       // ignore
     }
+  }
+
+  private isValidDeletedBillDocId(id: string): boolean {
+    const clean = String(id || '').trim();
+    if (!clean) return false;
+    // Never treat sequential invoice numbers (e.g. "56", "#56", "INV-56") as deleted bill IDs
+    if (/^#?(?:INV[-_\s]?)?\d{1,7}$/i.test(clean)) return false;
+    return true;
   }
 
   getDeletedBillIds(): Set<string> {
@@ -514,7 +525,13 @@ class StorageService {
       if (stored) {
         const arr = JSON.parse(stored);
         if (Array.isArray(arr)) {
-          return new Set(arr.filter((x: any) => typeof x === 'string' && x.trim().length > 0));
+          const valid = arr.filter(
+            (x: any) => typeof x === 'string' && this.isValidDeletedBillDocId(x)
+          );
+          if (valid.length !== arr.length) {
+            localStorage.setItem('thermal_pos_deleted_bill_ids_v1', JSON.stringify(valid));
+          }
+          return new Set(valid);
         }
       }
     } catch {}
@@ -525,7 +542,7 @@ class StorageService {
     try {
       if (!id || typeof id !== 'string') return;
       const cleanId = id.trim();
-      if (!cleanId) return;
+      if (!this.isValidDeletedBillDocId(cleanId)) return;
       const set = this.getDeletedBillIds();
       set.add(cleanId);
       localStorage.setItem('thermal_pos_deleted_bill_ids_v1', JSON.stringify(Array.from(set)));
@@ -535,13 +552,10 @@ class StorageService {
   restoreBill(bill: BillInvoice): void {
     if (!bill || !bill.id) return;
 
-    // 1. Un-tombstone the bill ID and invoice number
+    // 1. Un-tombstone ONLY the unique bill ID
     try {
       const deletedSet = this.getDeletedBillIds();
       deletedSet.delete(bill.id);
-      if (bill.invoiceNo) {
-        deletedSet.delete(bill.invoiceNo);
-      }
       localStorage.setItem(
         'thermal_pos_deleted_bill_ids_v1',
         JSON.stringify(Array.from(deletedSet))
@@ -835,13 +849,8 @@ class StorageService {
         data: bill
       });
     }
+    // Only tombstone the unique bill document ID (NEVER invoiceNo, which causes new bills to hide)
     this.markBillAsDeleted(id);
-    if (invoiceNo && invoiceNo !== id) {
-      this.markBillAsDeleted(invoiceNo);
-    }
-    if (bill?.invoiceNo && bill.invoiceNo !== id) {
-      this.markBillAsDeleted(bill.invoiceNo);
-    }
 
     const deletedSet = this.getDeletedBillIds();
     const bills = this.getBills().filter(
@@ -1400,15 +1409,14 @@ class StorageService {
           if (res.ok && json.success && json.vault) {
             const serverVault: AccountVaultData = json.vault;
 
-            const serverBills = Array.isArray(serverVault.bills) ? serverVault.bills : [];
-            const prefix =
-              serverVault.settings?.invoicePrefix !== undefined
-                ? serverVault.settings.invoicePrefix
-                : '';
-            const { bills: mergedBills } = this.resequenceBillsInternal(serverBills, prefix);
+            const mergedBills = Array.isArray(serverVault.bills) ? serverVault.bills : [];
+            const maxNum = mergedBills.reduce((max, b) => {
+              const n = parseInt((b.invoiceNo || '').replace(/[^\d]/g, ''), 10);
+              return !isNaN(n) && n > max ? n : max;
+            }, 0);
 
             if (serverVault.settings) {
-              serverVault.settings.nextInvoiceNumber = mergedBills.length + 1;
+              serverVault.settings.nextInvoiceNumber = Math.max(maxNum + 1, mergedBills.length + 1);
               localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(serverVault.settings));
             }
             serverVault.bills = mergedBills;
@@ -1513,11 +1521,7 @@ class StorageService {
       const mergedBills = [...localUnsyncedBills, ...serverBills];
       mergedBills.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
-      const prefix =
-        serverVault.settings?.invoicePrefix !== undefined ? serverVault.settings.invoicePrefix : '';
-      const { bills: resequenced } = this.resequenceBillsInternal(mergedBills, prefix);
-
-      localStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(resequenced));
+      localStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(mergedBills));
       if (Array.isArray(serverVault.cashEntries)) {
         localStorage.setItem(STORAGE_KEYS.CASHBOOK, JSON.stringify(serverVault.cashEntries));
       }
@@ -1537,7 +1541,7 @@ class StorageService {
       if (Array.isArray(serverVault.staffMembers) && serverVault.staffMembers.length > 0) {
         localStorage.setItem(STORAGE_KEYS.STAFF, JSON.stringify(serverVault.staffMembers));
       }
-      this.saveToAccountVault({ ...serverVault, bills: resequenced }, false);
+      this.saveToAccountVault({ ...serverVault, bills: mergedBills }, false);
     } catch (e) {
       console.warn('applyServerVaultSilently error:', e);
     }
@@ -1591,6 +1595,44 @@ class StorageService {
         cur.vaultPending = true;
       }
       localStorage.setItem('thermal_pos_offline_sync_queue_v1', JSON.stringify(cur));
+    } catch {}
+  }
+
+  markOfflineItemSynced(payload: {
+    billId?: string;
+    dueId?: string;
+    cashId?: string;
+    productId?: string;
+    vaultSynced?: boolean;
+  }): void {
+    try {
+      const cur = this.getOfflinePendingSync();
+      if (payload.billId) {
+        cur.billIds = cur.billIds.filter((id) => id !== payload.billId);
+      }
+      if (payload.dueId) {
+        cur.dueIds = cur.dueIds.filter((id) => id !== payload.dueId);
+      }
+      if (payload.cashId) {
+        cur.cashIds = cur.cashIds.filter((id) => id !== payload.cashId);
+      }
+      if (payload.productId) {
+        cur.productIds = cur.productIds.filter((id) => id !== payload.productId);
+      }
+      if (payload.vaultSynced) {
+        cur.vaultPending = false;
+      }
+      if (
+        cur.billIds.length === 0 &&
+        cur.dueIds.length === 0 &&
+        cur.cashIds.length === 0 &&
+        cur.productIds.length === 0 &&
+        !cur.vaultPending
+      ) {
+        localStorage.removeItem('thermal_pos_offline_sync_queue_v1');
+      } else {
+        localStorage.setItem('thermal_pos_offline_sync_queue_v1', JSON.stringify(cur));
+      }
     } catch {}
   }
 
@@ -1774,16 +1816,14 @@ class StorageService {
             if (json.success && json.vault) {
               const serverVault: AccountVaultData = json.vault;
 
-              // The server vault is the authoritative cloud data across all devices
-              const serverBills = Array.isArray(serverVault.bills) ? serverVault.bills : [];
-              const prefix =
-                serverVault.settings?.invoicePrefix !== undefined
-                  ? serverVault.settings.invoicePrefix
-                  : '';
-              const { bills: mergedBills } = this.resequenceBillsInternal(serverBills, prefix);
+              const mergedBills = Array.isArray(serverVault.bills) ? serverVault.bills : [];
+              const maxNum = mergedBills.reduce((max, b) => {
+                const n = parseInt((b.invoiceNo || '').replace(/[^\d]/g, ''), 10);
+                return !isNaN(n) && n > max ? n : max;
+              }, 0);
 
               if (serverVault.settings) {
-                serverVault.settings.nextInvoiceNumber = mergedBills.length + 1;
+                serverVault.settings.nextInvoiceNumber = Math.max(maxNum + 1, mergedBills.length + 1);
                 localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(serverVault.settings));
               }
               serverVault.bills = mergedBills;

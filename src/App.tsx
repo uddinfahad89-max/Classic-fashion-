@@ -308,27 +308,47 @@ export default function App() {
             const allBills = storageService.getBills();
             for (const bId of pending.billIds) {
               const b = allBills.find((x) => x.id === bId);
-              if (b) await firebaseService.syncInvoice(b).catch(() => false);
+              if (!b) {
+                storageService.markOfflineItemSynced({ billId: bId });
+              } else {
+                const ok = await firebaseService.syncInvoice(b).catch(() => false);
+                if (ok) storageService.markOfflineItemSynced({ billId: bId });
+              }
             }
             const allProds = storageService.getProducts();
             for (const pId of pending.productIds) {
               const p = allProds.find((x) => x.id === pId);
-              if (p) await firebaseService.syncProduct(p).catch(() => false);
+              if (!p) {
+                storageService.markOfflineItemSynced({ productId: pId });
+              } else {
+                const ok = await firebaseService.syncProduct(p).catch(() => false);
+                if (ok) storageService.markOfflineItemSynced({ productId: pId });
+              }
             }
             const allDues = storageService.getCustomerDues();
             for (const dId of pending.dueIds) {
               const d = allDues.find((x) => x.id === dId);
-              if (d) await firebaseService.syncCustomerDue(d).catch(() => false);
+              if (!d) {
+                storageService.markOfflineItemSynced({ dueId: dId });
+              } else {
+                const ok = await firebaseService.syncCustomerDue(d).catch(() => false);
+                if (ok) storageService.markOfflineItemSynced({ dueId: dId });
+              }
             }
             const allCash = storageService.getCashEntries();
             for (const cId of pending.cashIds) {
               const c = allCash.find((x) => x.id === cId);
-              if (c) await firebaseService.syncCashEntry(c).catch(() => false);
+              if (!c) {
+                storageService.markOfflineItemSynced({ cashId: cId });
+              } else {
+                const ok = await firebaseService.syncCashEntry(c).catch(() => false);
+                if (ok) storageService.markOfflineItemSynced({ cashId: cId });
+              }
             }
           }
         }
         storageService.syncActiveAccountVault();
-        storageService.clearOfflinePendingSync();
+        storageService.markOfflineItemSynced({ vaultSynced: true });
       } catch {}
     };
 
@@ -417,11 +437,21 @@ export default function App() {
               (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
             );
             setBills(combinedBills);
-            storageService.saveBills(combinedBills);
+            storageService.saveBillsFromRemote(combinedBills);
+
+            // Re-upload any local offline bills that are missing on Firestore yet
+            const fbIds = new Set(activeFbBills.map((b: any) => b.id));
+            for (const localBill of localBills) {
+              if (!deletedBillIds.has(localBill.id) && !localBill.isDeleted && !fbIds.has(localBill.id)) {
+                firebaseService.syncInvoice(localBill).then((ok) => {
+                  if (ok) storageService.markOfflineItemSynced({ billId: localBill.id });
+                }).catch(() => {});
+              }
+            }
 
             const mergedProds = mergeStoreCatalog(localProducts, activeFbProducts, deletedProdIds);
             setProducts(mergedProds);
-            storageService.saveProducts(mergedProds);
+            storageService.saveProductsFromRemote(mergedProds);
           }
         }).catch(() => {});
 
@@ -489,8 +519,9 @@ export default function App() {
       }
     }, 400);
 
-    // Multi-device real-time sync: Throttled to 10s and skipped when tab is in background or offline
-    const syncLiveVault = async () => {
+    // Multi-device live check: Firestore uses real-time onSnapshot streams (0 polling reads);
+    // interval only checks lightweight server vault version to save Firestore daily read quota
+    const syncLiveVault = async (includeFirestoreFetch: boolean = false) => {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       const currentProf = storageService.getUserProfile();
@@ -502,8 +533,7 @@ export default function App() {
         (typeof window !== 'undefined' ? localStorage.getItem('thermal_pos_store_owner_email') : '') ||
         'uddinfahad89@gmail.com';
 
-      // Live check with Firebase Firestore for staff/owner bills, products, barcodes, dues & cashbook
-      if (firebaseService.isConfigured()) {
+      if (includeFirestoreFetch && firebaseService.isConfigured()) {
         firebaseService.fetchInvoices(ownerEmail).then((fbBills) => {
           if (fbBills && fbBills.length > 0) {
             setBills((prev) => {
@@ -512,6 +542,11 @@ export default function App() {
               const map = new Map<string, BillInvoice>();
               for (const b of cleanRemote) map.set(b.id, b);
               for (const b of prev) {
+                if (!deletedIds.has(b.id) && !b.isDeleted && !map.has(b.id)) {
+                  map.set(b.id, b);
+                }
+              }
+              for (const b of storageService.getBills()) {
                 if (!deletedIds.has(b.id) && !b.isDeleted && !map.has(b.id)) {
                   map.set(b.id, b);
                 }
@@ -603,10 +638,8 @@ export default function App() {
           if (json.success && json.vault) {
             const serverVault = json.vault;
             const currentBills = storageService.getBills();
-            const currentProducts = storageService.getProducts();
 
             const serverBills = Array.isArray(serverVault.bills) ? serverVault.bills : [];
-            const serverProducts = Array.isArray(serverVault.products) ? serverVault.products : [];
 
             const localActive = storageService.getLocalLastActive();
             const serverActive = Number(serverVault.lastActive) || 0;
@@ -632,15 +665,15 @@ export default function App() {
     };
 
     const onFocusSync = () => {
-      syncLiveVault();
+      void flushOfflinePendingSync().then(() => syncLiveVault(false));
     };
     const onOnlineReconnect = () => {
-      void flushOfflinePendingSync().then(() => syncLiveVault());
+      void flushOfflinePendingSync().then(() => syncLiveVault(true));
     };
     window.addEventListener('focus', onFocusSync);
     window.addEventListener('online', onOnlineReconnect);
     document.addEventListener('visibilitychange', onFocusSync);
-    const liveSyncInterval = setInterval(syncLiveVault, 10000);
+    const liveSyncInterval = setInterval(() => syncLiveVault(false), 20000);
 
     thermalPrinterService.setStatusListener((status) => {
       setBluetoothStatus(status);
@@ -743,12 +776,18 @@ export default function App() {
           const deletedIds = storageService.getDeletedBillIds();
           setBills((prevBills) => {
             const cleanRemote = (remoteBills || []).filter(
-              (b) => !deletedIds.has(b.id) && !deletedIds.has(b.invoiceNo || '') && !b.isDeleted
+              (b) => !deletedIds.has(b.id) && !b.isDeleted
             );
             const map = new Map<string, BillInvoice>();
             for (const b of cleanRemote) map.set(b.id, b);
             for (const b of prevBills) {
-              if (!deletedIds.has(b.id) && !deletedIds.has(b.invoiceNo || '') && !b.isDeleted && !map.has(b.id)) {
+              if (!deletedIds.has(b.id) && !b.isDeleted && !map.has(b.id)) {
+                map.set(b.id, b);
+              }
+            }
+            // Always preserve locally stored unsynced/offline bills even if prevBills was stale
+            for (const b of storageService.getBills()) {
+              if (!deletedIds.has(b.id) && !b.isDeleted && !map.has(b.id)) {
                 map.set(b.id, b);
               }
             }
@@ -1388,8 +1427,17 @@ export default function App() {
       firebaseService.restorePOSData(cleanEmail).then((fbRes) => {
         if (fbRes && fbRes.success) {
           if (fbRes.bills.length > 0) {
-            setBills(fbRes.bills);
-            storageService.saveBills(fbRes.bills);
+            const deletedBillIds = storageService.getDeletedBillIds();
+            const map = new Map<string, BillInvoice>();
+            for (const b of fbRes.bills) {
+              if (!deletedBillIds.has(b.id) && !b.isDeleted) map.set(b.id, b);
+            }
+            for (const b of storageService.getBills()) {
+              if (!deletedBillIds.has(b.id) && !b.isDeleted && !map.has(b.id)) map.set(b.id, b);
+            }
+            const merged = Array.from(map.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+            setBills(merged);
+            storageService.saveBills(merged);
           }
           if (fbRes.products.length > 0) {
             setProducts(fbRes.products);
@@ -1590,15 +1638,12 @@ export default function App() {
 
     const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
 
-    // Strictly sync invoice to Firebase Firestore (or queue if offline)
-    if (isOfflineNow) {
-      storageService.markOfflinePendingSync({ billId: bill.id, vaultPending: true });
-    } else {
+    // Always queue first so an interrupted or offline bill can never be lost, and clear only once confirmed synced
+    storageService.markOfflinePendingSync({ billId: bill.id, vaultPending: true });
+    if (!isOfflineNow) {
       firebaseService.syncInvoice(bill).then((ok) => {
-        if (!ok) storageService.markOfflinePendingSync({ billId: bill.id, vaultPending: true });
-      }).catch(() => {
-        storageService.markOfflinePendingSync({ billId: bill.id, vaultPending: true });
-      });
+        if (ok) storageService.markOfflineItemSynced({ billId: bill.id });
+      }).catch(() => {});
     }
 
     // Sync updated stock for sold items to Firebase Firestore
@@ -1949,15 +1994,12 @@ export default function App() {
       }
     }
 
-    // Strictly sync update to Firebase Firestore (or queue if offline)
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      storageService.markOfflinePendingSync({ billId: updatedBill.id, vaultPending: true });
-    } else {
+    // Strictly sync update to Firebase Firestore (queue first, clear only once confirmed synced)
+    storageService.markOfflinePendingSync({ billId: updatedBill.id, vaultPending: true });
+    if (!(typeof navigator !== 'undefined' && navigator.onLine === false)) {
       firebaseService.syncInvoice(updatedBill).then((ok) => {
-        if (!ok) storageService.markOfflinePendingSync({ billId: updatedBill.id, vaultPending: true });
-      }).catch(() => {
-        storageService.markOfflinePendingSync({ billId: updatedBill.id, vaultPending: true });
-      });
+        if (ok) storageService.markOfflineItemSynced({ billId: updatedBill.id });
+      }).catch(() => {});
     }
 
     // Show the updated receipt immediately so user sees the updated Due / Paid status
@@ -2061,7 +2103,12 @@ export default function App() {
     storageService.saveBill(returnBill);
     setBills(storageService.getBills());
     setSettings(storageService.getSettings());
-    firebaseService.syncInvoice(returnBill);
+    storageService.markOfflinePendingSync({ billId: returnBill.id, vaultPending: true });
+    if (!(typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      firebaseService.syncInvoice(returnBill).then((ok) => {
+        if (ok) storageService.markOfflineItemSynced({ billId: returnBill.id });
+      }).catch(() => {});
+    }
 
     // 3. Record Cashbook Expense (refund out) or Income (exchange difference in)
     if (refundGiven > 0) {
