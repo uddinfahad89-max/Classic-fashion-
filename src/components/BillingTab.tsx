@@ -151,6 +151,8 @@ interface BillingCartDraft {
   gstRate?: number;
   taxType?: 'intra' | 'inter';
   isGstInclusive?: boolean;
+  includePreviousBalance?: boolean;
+  previousBalanceInput?: string;
   updatedAt?: number;
 }
 
@@ -432,19 +434,46 @@ export const BillingTab: React.FC<BillingTabProps> = ({
   const [customerName, setCustomerName] = useState(() => initialDraft?.customerName || '');
   const [customerPhone, setCustomerPhone] = useState(() => initialDraft?.customerPhone || '');
 
-  // Live Customer Previous / Old Balance (পুরানা ব্যালেন্স) Lookup
+  // Live Customer Previous / Old Balance (পুরানা ব্যালেন্স) Lookup + Per-Bill Toggle & Manual Input
   const showPreviousBalanceSetting = settings.showPreviousBalanceOnBill !== false;
   const previousBalanceInfo = useMemo(() => {
-    if (!showPreviousBalanceSetting) {
-      return { amount: 0, type: 'receivable' as const };
-    }
     return storageService.getCustomerPreviousBalance(customerName, customerPhone);
-  }, [showPreviousBalanceSetting, customerName, customerPhone, totalInvoicesCount, showSavedCustomerModal]);
+  }, [customerName, customerPhone, totalInvoicesCount, showSavedCustomerModal]);
 
-  const customerOldBalance =
-    showPreviousBalanceSetting && previousBalanceInfo.type === 'receivable'
-      ? previousBalanceInfo.amount
+  const ledgerPrevBalanceAmount =
+    previousBalanceInfo.type === 'receivable'
+      ? Math.max(0, Number(previousBalanceInfo.amount) || 0)
       : 0;
+
+  const [includePreviousBalance, setIncludePreviousBalance] = useState<boolean>(() => {
+    if (initialDraft?.includePreviousBalance !== undefined) {
+      return Boolean(initialDraft.includePreviousBalance);
+    }
+    return showPreviousBalanceSetting;
+  });
+  const [previousBalanceInput, setPreviousBalanceInput] = useState<string>(
+    () => initialDraft?.previousBalanceInput ?? ''
+  );
+  const hasManualPrevInputRef = useRef<boolean>(
+    initialDraft?.previousBalanceInput !== undefined && initialDraft.previousBalanceInput !== ''
+  );
+  const lastPrevCustomerKeyRef = useRef<string>(
+    `${(initialDraft?.customerName || '').trim().toLowerCase()}|${(initialDraft?.customerPhone || '')
+      .replace(/[^0-9]/g, '')
+      .slice(-10)}`
+  );
+
+  useEffect(() => {
+    const cleanPhone = customerPhone.replace(/[^0-9]/g, '').slice(-10);
+    const key = `${customerName.trim().toLowerCase()}|${cleanPhone}`;
+    if (key !== lastPrevCustomerKeyRef.current) {
+      lastPrevCustomerKeyRef.current = key;
+      hasManualPrevInputRef.current = false;
+    }
+    if (!hasManualPrevInputRef.current) {
+      setPreviousBalanceInput(ledgerPrevBalanceAmount > 0 ? String(ledgerPrevBalanceAmount) : '');
+    }
+  }, [customerName, customerPhone, ledgerPrevBalanceAmount]);
 
   // Live Customer Loyalty Lookup
   const matchedLoyaltyCustomer = useMemo(() => {
@@ -547,7 +576,8 @@ export const BillingTab: React.FC<BillingTabProps> = ({
           itemPrice.trim() !== '' ||
           isTailoring ||
           isGstBill ||
-          customerGst.trim() !== '';
+          customerGst.trim() !== '' ||
+          previousBalanceInput.trim() !== '';
 
         if (!hasAnyDraftData) {
           localStorage.removeItem(BILLING_CART_DRAFT_KEY);
@@ -574,6 +604,8 @@ export const BillingTab: React.FC<BillingTabProps> = ({
             gstRate,
             taxType,
             isGstInclusive,
+            includePreviousBalance,
+            previousBalanceInput,
             updatedAt: Date.now(),
           };
           localStorage.setItem(BILLING_CART_DRAFT_KEY, JSON.stringify(draftPayload));
@@ -606,6 +638,8 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     gstRate,
     taxType,
     isGstInclusive,
+    includePreviousBalance,
+    previousBalanceInput,
     initialDraft,
     setBillItems,
   ]);
@@ -1903,6 +1937,12 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     return isNaN(num) || !isFinite(num) ? 0 : num;
   };
 
+  const parsedPrevBalanceNum = parseDecimalValue(previousBalanceInput);
+  const customerOldBalance =
+    includePreviousBalance && !isNaN(parsedPrevBalanceNum) && parsedPrevBalanceNum > 0
+      ? Math.round(parsedPrevBalanceNum * 100) / 100
+      : 0;
+
   // Calculations
   const pendingPrice = parseDecimalValue(itemPrice);
   const pendingQty = parseDecimalValue(itemQty);
@@ -2092,6 +2132,9 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     setSplitCard('');
     setSplitDue('');
     setRedeemLoyaltyPoints(false);
+    hasManualPrevInputRef.current = false;
+    setPreviousBalanceInput('');
+    setIncludePreviousBalance(settings.showPreviousBalanceOnBill !== false);
     setHoldNoteInput('');
     try {
       localStorage.removeItem(BILLING_CART_DRAFT_KEY);
@@ -2550,8 +2593,11 @@ export const BillingTab: React.FC<BillingTabProps> = ({
       paidAmount: isThisAnEstimate ? 0 : actualPaid,
       changeAmount: isThisAnEstimate ? 0 : paidNum > finalGrandTotal ? finalChangeAmount : 0,
       balance: isThisAnEstimate ? 0 : balanceAmount,
-      previousBalance: customerOldBalance,
-      currentBalance: isThisAnEstimate ? customerOldBalance : customerOldBalance + balanceAmount,
+      previousBalance: includePreviousBalance ? customerOldBalance : 0,
+      includePreviousBalance: includePreviousBalance && customerOldBalance > 0,
+      currentBalance: isThisAnEstimate
+        ? customerOldBalance
+        : customerOldBalance + balanceAmount,
       isEstimate: isThisAnEstimate,
       ...(isTailoring
         ? {
@@ -2586,6 +2632,9 @@ export const BillingTab: React.FC<BillingTabProps> = ({
     setSplitCard('');
     setSplitDue('');
     setRedeemLoyaltyPoints(false);
+    hasManualPrevInputRef.current = false;
+    setPreviousBalanceInput('');
+    setIncludePreviousBalance(settings.showPreviousBalanceOnBill !== false);
     const resetMethod = settings.defaultPaymentMethod || 'estimate';
     setPaymentMethod(resetMethod);
     setIsEstimateBill(resetMethod === 'estimate');
@@ -3463,6 +3512,9 @@ export const BillingTab: React.FC<BillingTabProps> = ({
                     setSplitCard('');
                     setSplitDue('');
                     setRedeemLoyaltyPoints(false);
+                    hasManualPrevInputRef.current = false;
+                    setPreviousBalanceInput('');
+                    setIncludePreviousBalance(settings.showPreviousBalanceOnBill !== false);
                     const resetMethod = settings.defaultPaymentMethod || 'estimate';
                     setPaymentMethod(resetMethod);
                     setIsEstimateBill(resetMethod === 'estimate');
@@ -4539,31 +4591,144 @@ export const BillingTab: React.FC<BillingTabProps> = ({
             </div>
           </div>
 
-          {/* Previous Balance & Net Total Breakdown (when customer has old balance) */}
-          {customerOldBalance > 0 && (
-            <div className="pt-2 border-t border-dashed border-amber-300 space-y-1.5 animate-in fade-in">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-amber-900">
-                  {isBn ? 'পুরানা ব্যালেন্স (Previous Balance):' : 'Previous Balance:'}
+          {/* Per-Bill Previous Balance Toggle & Editable Amount Input */}
+          <div
+            id="billing-previous-balance-box"
+            className={`pt-2 border-t border-dashed ${
+              includePreviousBalance ? 'border-amber-300' : 'border-stone-200'
+            } space-y-2 animate-in fade-in`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                id="billing-prev-balance-toggle"
+                onClick={() => {
+                  const next = !includePreviousBalance;
+                  setIncludePreviousBalance(next);
+                  if (next && !previousBalanceInput && ledgerPrevBalanceAmount > 0) {
+                    setPreviousBalanceInput(String(ledgerPrevBalanceAmount));
+                  }
+                }}
+                className="flex items-center gap-2 text-left cursor-pointer group"
+              >
+                <span
+                  className={`w-9 h-5 rounded-full transition-colors flex items-center px-0.5 shrink-0 ${
+                    includePreviousBalance ? 'bg-amber-600' : 'bg-stone-300'
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
+                      includePreviousBalance ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
                 </span>
-                <span className="font-mono font-extrabold text-rose-600">
-                  +{sym}
-                  {customerOldBalance.toFixed(2)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between bg-amber-100/80 border border-amber-300 px-2.5 py-1.5 rounded-xl text-xs">
-                <span className="font-black text-amber-950">
+                <span className="text-xs font-bold text-stone-800 group-hover:text-stone-950">
                   {isBn
-                    ? 'সর্বমোট হিসাব (নতুন + পুরানা):'
-                    : 'Net Payable (New + Prev Bal):'}
+                    ? 'আগের বকেয়া (Previous Balance) যোগ করুন'
+                    : 'Add Previous Balance'}
                 </span>
-                <span className="font-mono font-black text-rose-700 text-sm sm:text-base">
-                  {sym}
-                  {(grandTotal + customerOldBalance).toFixed(2)}
-                </span>
-              </div>
+              </button>
+
+              <span
+                className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md shrink-0 ${
+                  includePreviousBalance
+                    ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                    : 'bg-stone-100 text-stone-500 border border-stone-200'
+                }`}
+              >
+                {includePreviousBalance
+                  ? isBn
+                    ? 'চালু (ON)'
+                    : 'ON'
+                  : isBn
+                  ? 'বন্ধ (OFF)'
+                  : 'OFF'}
+              </span>
             </div>
-          )}
+
+            {includePreviousBalance ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    {sym && (
+                      <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-amber-700 pointer-events-none">
+                        {sym}
+                      </span>
+                    )}
+                    <input
+                      type="text"
+                      id="billing-prev-balance-input"
+                      inputMode="decimal"
+                      value={previousBalanceInput}
+                      onChange={(e) => {
+                        hasManualPrevInputRef.current = true;
+                        setPreviousBalanceInput(sanitizeDecimalText(e.target.value));
+                      }}
+                      placeholder={
+                        isBn
+                          ? 'আগের বকেয়া এমাউন্ট লিখুন (যেমন 500)'
+                          : 'Enter previous balance amount'
+                      }
+                      className={`w-full bg-white border border-amber-300 focus:border-amber-600 rounded-xl ${
+                        sym ? 'pl-8' : 'pl-3'
+                      } ${
+                        previousBalanceInput ? 'pr-7' : 'pr-3'
+                      } py-2 text-xs sm:text-sm font-mono font-bold text-rose-700 focus:outline-none transition-all`}
+                    />
+                    {previousBalanceInput && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hasManualPrevInputRef.current = true;
+                          setPreviousBalanceInput('');
+                        }}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-rose-600 p-0.5 text-xs font-bold cursor-pointer"
+                        title={isBn ? 'মুছুন' : 'Clear'}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                  {ledgerPrevBalanceAmount > 0 &&
+                    Math.abs((parseDecimalValue(previousBalanceInput) || 0) - ledgerPrevBalanceAmount) > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hasManualPrevInputRef.current = false;
+                          setPreviousBalanceInput(String(ledgerPrevBalanceAmount));
+                        }}
+                        className="px-2.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                        title={isBn ? 'খাতা থেকে আগের বকেয়া বসান' : 'Use ledger balance'}
+                      >
+                        {isBn ? `খাতা: ${sym}${ledgerPrevBalanceAmount}` : `Ledger: ${sym}${ledgerPrevBalanceAmount}`}
+                      </button>
+                    )}
+                </div>
+
+                {customerOldBalance > 0 && (
+                  <div className="flex items-center justify-between bg-amber-100/80 border border-amber-300 px-2.5 py-1.5 rounded-xl text-xs">
+                    <span className="font-black text-amber-950">
+                      {isBn
+                        ? 'সর্বমোট হিসাব (নতুন + পুরানা):'
+                        : 'Net Payable (New + Prev Bal):'}
+                    </span>
+                    <span className="font-mono font-black text-rose-700 text-sm sm:text-base">
+                      {sym}
+                      {(grandTotal + customerOldBalance).toFixed(2)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              ledgerPrevBalanceAmount > 0 && (
+                <div className="text-[11px] text-stone-500 font-medium">
+                  {isBn
+                    ? `এই বিল ও WhatsApp SMS-এ আগের বকেয়া (${sym}${ledgerPrevBalanceAmount.toFixed(0)}) যোগ হবে না`
+                    : `Previous balance (${sym}${ledgerPrevBalanceAmount.toFixed(0)}) excluded from this bill & WhatsApp`}
+                </div>
+              )
+            )}
+          </div>
 
           {/* Discount Print Option Toggle ("সঠিক") - Now neatly positioned below Grand Total */}
           {rawDiscount > 0 && (

@@ -185,6 +185,67 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
     setIsGstBillMode(Boolean(bill?.isGstBill));
   }, [bill?.id, bill?.isGstBill]);
 
+  // Per-Bill Previous Balance ON/OFF & Editable Amount directly inside Receipt / WhatsApp Modal
+  const [includePrevBalance, setIncludePrevBalance] = useState<boolean>(() => {
+    if (!bill) return false;
+    if (bill.includePreviousBalance !== undefined) {
+      return Boolean(bill.includePreviousBalance);
+    }
+    return (
+      settings.showPreviousBalanceOnBill !== false &&
+      Math.max(0, Number(bill.previousBalance) || 0) > 0
+    );
+  });
+  const [prevBalanceInput, setPrevBalanceInput] = useState<string>(() => {
+    const amt = Math.max(0, Number(bill?.previousBalance) || 0);
+    return amt > 0 ? String(amt) : '';
+  });
+
+  useEffect(() => {
+    if (!bill) return;
+    const amt = Math.max(0, Number(bill.previousBalance) || 0);
+    const shouldInclude =
+      bill.includePreviousBalance !== undefined
+        ? Boolean(bill.includePreviousBalance)
+        : settings.showPreviousBalanceOnBill !== false && amt > 0;
+    setIncludePrevBalance(shouldInclude);
+    setPrevBalanceInput(amt > 0 ? String(amt) : '');
+  }, [bill?.id, bill?.previousBalance, bill?.includePreviousBalance, settings.showPreviousBalanceOnBill]);
+
+  const ledgerPrevBalanceForBill = useMemo(() => {
+    if (!bill) return 0;
+    const info = storageService.getCustomerPreviousBalance(
+      bill.customerName,
+      bill.customerPhone
+    );
+    return info.type === 'receivable' ? Math.max(0, Number(info.amount) || 0) : 0;
+  }, [bill?.id, bill?.customerName, bill?.customerPhone]);
+
+  const sanitizePrevDecimal = (raw: string): string => {
+    const eng = raw.replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+    const cleaned = eng.replace(/[^0-9.]/g, '');
+    const parts = cleaned.split('.');
+    return parts.length > 2 ? parts[0] + '.' + parts.slice(1).join('') : cleaned;
+  };
+
+  const parsedPrevBalanceVal = parseFloat(sanitizePrevDecimal(prevBalanceInput)) || 0;
+  const effectivePrevBalance = includePrevBalance
+    ? Math.max(0, Math.round(parsedPrevBalanceVal * 100) / 100)
+    : 0;
+
+  const persistPrevBalanceOverride = (nextInclude: boolean, nextInput: string) => {
+    if (!bill) return;
+    const parsed = parseFloat(sanitizePrevDecimal(nextInput)) || 0;
+    const nextAmt = nextInclude ? Math.max(0, Math.round(parsed * 100) / 100) : 0;
+    try {
+      storageService.saveBill({
+        ...bill,
+        previousBalance: nextAmt,
+        includePreviousBalance: nextInclude && nextAmt > 0,
+      });
+    } catch {}
+  };
+
   const effectiveSettings = useMemo(
     () => ({
       ...settings,
@@ -323,6 +384,8 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
     paymentStatus: estimateMode ? 'ESTIMATE' : (bill.paymentStatus === 'ESTIMATE' ? 'PAID' : bill.paymentStatus),
     balance: estimateMode ? 0 : bill.balance,
     paidAmount: estimateMode ? 0 : bill.paidAmount,
+    previousBalance: effectivePrevBalance,
+    includePreviousBalance: includePrevBalance && effectivePrevBalance > 0,
   };
 
   const isEstimate = estimateMode;
@@ -490,10 +553,7 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
   const effectiveBalForShare = estimateMode
     ? 0
     : Math.max(0, Number(effectiveBill.balance) || 0);
-  const prevBalForShare =
-    settings.showPreviousBalanceOnBill !== false
-      ? Math.max(0, Number(bill.previousBalance) || 0)
-      : 0;
+  const prevBalForShare = effectivePrevBalance;
   const pendingDueForShare = estimateMode
     ? 0
     : prevBalForShare > 0
@@ -521,6 +581,7 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
       return;
     }
 
+    persistPrevBalanceOverride(includePrevBalance, prevBalanceInput);
     sendWhatsAppBillForInvoice(effectiveBill, effectiveSettings, {
       includeDuePayLink: attachDuePayLink,
     });
@@ -874,6 +935,104 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
             )}
           </div>
         </div>
+
+        {/* 3.4 Per-Bill Previous Balance Toggle & Amount Bar (for Receipt & WhatsApp SMS) */}
+        {!isLabelMode && (
+          <div className="px-3 py-2 bg-amber-50/95 border-t border-amber-200 flex items-center justify-between gap-2 flex-wrap text-xs shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !includePrevBalance;
+                let nextInput = prevBalanceInput;
+                if (next && !nextInput) {
+                  const fallbackAmt =
+                    Math.max(0, Number(bill.previousBalance) || 0) ||
+                    ledgerPrevBalanceForBill;
+                  if (fallbackAmt > 0) {
+                    nextInput = String(fallbackAmt);
+                    setPrevBalanceInput(nextInput);
+                  }
+                }
+                setIncludePrevBalance(next);
+                persistPrevBalanceOverride(next, nextInput);
+              }}
+              className="flex items-center gap-2 text-left cursor-pointer min-h-[30px]"
+            >
+              <span
+                className={`w-9 h-5 rounded-full transition-colors flex items-center px-0.5 shrink-0 ${
+                  includePrevBalance ? 'bg-amber-600' : 'bg-stone-300'
+                }`}
+              >
+                <span
+                  className={`w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
+                    includePrevBalance ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+              <span className="font-bold text-amber-950 text-[11px] sm:text-xs">
+                {language === 'bn'
+                  ? 'আগের বকেয়া (Previous Balance) যোগ:'
+                  : 'Previous Balance:'}
+              </span>
+            </button>
+
+            {includePrevBalance ? (
+              <div className="flex items-center gap-1.5 flex-1 justify-end min-w-[165px]">
+                <div className="relative w-32 sm:w-36">
+                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-amber-800 pointer-events-none">
+                    {settings.currencySymbol || 'Rs.'}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={prevBalanceInput}
+                    onChange={(e) => {
+                      const clean = sanitizePrevDecimal(e.target.value);
+                      setPrevBalanceInput(clean);
+                    }}
+                    onBlur={() => persistPrevBalanceOverride(includePrevBalance, prevBalanceInput)}
+                    placeholder="0"
+                    className="w-full bg-white border border-amber-300 focus:border-amber-600 rounded-lg pl-8 pr-6 py-1 text-xs font-mono font-bold text-rose-700 focus:outline-none"
+                  />
+                  {prevBalanceInput && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPrevBalanceInput('');
+                        persistPrevBalanceOverride(true, '');
+                      }}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-rose-600 text-[11px] font-bold cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+                {ledgerPrevBalanceForBill > 0 &&
+                  Math.abs(parsedPrevBalanceVal - ledgerPrevBalanceForBill) > 0.01 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const val = String(ledgerPrevBalanceForBill);
+                        setPrevBalanceInput(val);
+                        persistPrevBalanceOverride(true, val);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      {language === 'bn'
+                        ? `খাতা: ${ledgerPrevBalanceForBill}`
+                        : `Ledger: ${ledgerPrevBalanceForBill}`}
+                    </button>
+                  )}
+              </div>
+            ) : (
+              <span className="text-[11px] font-bold text-stone-500">
+                {language === 'bn'
+                  ? 'বন্ধ (WhatsApp/বিলে যোগ হবে না)'
+                  : 'OFF (Excluded)'}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* 3.5 Optional Due Payment Link & QR Strip (shown only when there is remaining due) */}
         {!isLabelMode && pendingDueForShare > 0 && (

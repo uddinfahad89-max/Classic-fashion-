@@ -317,10 +317,13 @@ export function extractInvoiceWhatsAppParams(
       ? 0
       : Math.max(0, finalPayable - paidAmount);
 
-  const previousBalance =
-    settings?.showPreviousBalanceOnBill !== false
-      ? Math.max(0, Number(bill.previousBalance) || 0)
-      : 0;
+  const shouldShowPrevBal =
+    bill.includePreviousBalance !== undefined
+      ? bill.includePreviousBalance
+      : settings?.showPreviousBalanceOnBill !== false;
+  const previousBalance = shouldShowPrevBal
+    ? Math.max(0, Number(bill.previousBalance) || 0)
+    : 0;
 
   const shouldIncludePayLink =
     options?.includeDuePayLink !== undefined

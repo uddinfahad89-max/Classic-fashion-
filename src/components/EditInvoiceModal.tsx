@@ -93,6 +93,10 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
   const [discountValue, setDiscountValue] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [paidAmount, setPaidAmount] = useState('');
+  const [includePreviousBalance, setIncludePreviousBalance] = useState<boolean>(
+    () => settings.showPreviousBalanceOnBill !== false
+  );
+  const [previousBalanceInput, setPreviousBalanceInput] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{
     message: string;
@@ -301,6 +305,14 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
       setTaxType(bill.taxType || settings.defaultTaxType || 'intra');
       setIsGstInclusive(bill.isGstInclusive ?? (settings.defaultIsGstInclusive ?? true));
 
+      const billPrevBal = Math.max(0, Number(bill.previousBalance) || 0);
+      const shouldIncludePrev =
+        bill.includePreviousBalance !== undefined
+          ? Boolean(bill.includePreviousBalance)
+          : settings.showPreviousBalanceOnBill !== false && billPrevBal > 0;
+      setIncludePreviousBalance(shouldIncludePrev);
+      setPreviousBalanceInput(billPrevBal > 0 ? String(billPrevBal) : '');
+
       setNewItemName('');
       setNewItemPrice('');
       setNewItemQty('1');
@@ -387,19 +399,12 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
     );
   }, [savedCustomerContacts, contactSearchQuery]);
 
-  // Previous Balance Lookup
+  // Previous Balance Lookup + Per-Bill Toggle & Manual Input
   const showPreviousBalanceSetting = settings.showPreviousBalanceOnBill !== false;
-  const customerOldBalance = useMemo(() => {
-    if (!bill || !showPreviousBalanceSetting) return 0;
-    const sameCustomer =
-      (bill.customerName || '').trim().toLowerCase() === customerName.trim().toLowerCase() &&
-      (bill.customerPhone || '').trim() === customerPhone.trim();
-    if (sameCustomer) {
-      return bill.previousBalance || 0;
-    }
+  const ledgerPreviousBalance = useMemo(() => {
     const info = storageService.getCustomerPreviousBalance(customerName, customerPhone);
-    return info.type === 'receivable' ? info.amount : 0;
-  }, [bill, showPreviousBalanceSetting, customerName, customerPhone]);
+    return info.type === 'receivable' ? Math.max(0, Number(info.amount) || 0) : 0;
+  }, [customerName, customerPhone]);
 
   if (!isOpen || !bill) return null;
 
@@ -469,6 +474,12 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
     const num = parseFloat(clean);
     return isNaN(num) || !isFinite(num) ? 0 : num;
   };
+
+  const parsedPrevBalanceNum = parseDecimalValue(previousBalanceInput);
+  const customerOldBalance =
+    includePreviousBalance && !isNaN(parsedPrevBalanceNum) && parsedPrevBalanceNum > 0
+      ? Math.round(parsedPrevBalanceNum * 100) / 100
+      : 0;
 
   // Live Math Calculations
   const subtotal = items.reduce((sum, item) => sum + (item.total || item.price * item.qty), 0);
@@ -922,7 +933,8 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
       paidAmount: isEst ? 0 : finalPaid,
       changeAmount: isEst || finalPaymentMethod === 'due' ? 0 : finalChange,
       balance: isEst ? 0 : finalBalance,
-      previousBalance: customerOldBalance,
+      previousBalance: includePreviousBalance ? customerOldBalance : 0,
+      includePreviousBalance: includePreviousBalance && customerOldBalance > 0,
       currentBalance: isEst ? customerOldBalance : customerOldBalance + finalBalance,
       isEstimate: isEst,
       isGstBill: Boolean(isGstBill),
@@ -2444,32 +2456,126 @@ export const EditInvoiceModal: React.FC<EditInvoiceModalProps> = ({
                 </div>
               </div>
 
-              {customerOldBalance > 0 && (
-                <div className="pt-2 border-t border-dashed border-amber-300 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-amber-900">
+              {/* Per-Bill Previous Balance Toggle & Editable Amount Input */}
+              <div className="pt-2 border-t border-dashed border-amber-300/80 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !includePreviousBalance;
+                      setIncludePreviousBalance(next);
+                      if (next && !previousBalanceInput && ledgerPreviousBalance > 0) {
+                        setPreviousBalanceInput(String(ledgerPreviousBalance));
+                      }
+                    }}
+                    className="flex items-center gap-2 text-left cursor-pointer"
+                  >
+                    <span
+                      className={`w-9 h-5 rounded-full transition-colors flex items-center px-0.5 shrink-0 ${
+                        includePreviousBalance ? 'bg-amber-600' : 'bg-stone-300'
+                      }`}
+                    >
+                      <span
+                        className={`w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
+                          includePreviousBalance ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </span>
+                    <span className="text-xs font-bold text-stone-800">
                       {isBn
-                        ? 'পুরানা ব্যালেন্স (Previous Balance):'
-                        : 'Previous Balance:'}
+                        ? 'আগের বকেয়া (Previous Balance) যোগ করুন'
+                        : 'Add Previous Balance'}
                     </span>
-                    <span className="font-mono font-extrabold text-rose-600 tabular-nums">
-                      +{sym}
-                      {customerOldBalance.toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between bg-amber-100/80 border border-amber-300 px-2.5 py-1.5 rounded-xl text-xs">
-                    <span className="font-black text-amber-950">
-                      {isBn
-                        ? 'সর্বমোট হিসাব (নতুন + পুরানা):'
-                        : 'Net Payable (New + Prev Bal):'}
-                    </span>
-                    <span className="font-mono font-black text-rose-700 text-sm sm:text-base tabular-nums">
-                      {sym}
-                      {(grandTotal + customerOldBalance).toFixed(2)}
-                    </span>
-                  </div>
+                  </button>
+
+                  <span
+                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md shrink-0 ${
+                      includePreviousBalance
+                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                        : 'bg-stone-100 text-stone-500 border border-stone-200'
+                    }`}
+                  >
+                    {includePreviousBalance
+                      ? isBn
+                        ? 'চালু (ON)'
+                        : 'ON'
+                      : isBn
+                      ? 'বন্ধ (OFF)'
+                      : 'OFF'}
+                  </span>
                 </div>
-              )}
+
+                {includePreviousBalance && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1">
+                        {sym && (
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-amber-700 pointer-events-none">
+                            {sym}
+                          </span>
+                        )}
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={previousBalanceInput}
+                          onChange={(e) =>
+                            setPreviousBalanceInput(sanitizeDecimalText(e.target.value))
+                          }
+                          placeholder={
+                            isBn
+                              ? 'আগের বকেয়া এমাউন্ট লিখুন (যেমন 500)'
+                              : 'Enter previous balance amount'
+                          }
+                          className={`w-full bg-white border border-amber-300 focus:border-amber-600 rounded-xl ${
+                            sym ? 'pl-8' : 'pl-3'
+                          } ${
+                            previousBalanceInput ? 'pr-7' : 'pr-3'
+                          } py-2 text-xs sm:text-sm font-mono font-bold text-rose-700 focus:outline-none`}
+                        />
+                        {previousBalanceInput && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviousBalanceInput('')}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-rose-600 p-0.5 text-xs font-bold cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                      {ledgerPreviousBalance > 0 &&
+                        Math.abs(
+                          (parseDecimalValue(previousBalanceInput) || 0) - ledgerPreviousBalance
+                        ) > 0.01 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviousBalanceInput(String(ledgerPreviousBalance))
+                            }
+                            className="px-2.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                          >
+                            {isBn
+                              ? `খাতা: ${sym}${ledgerPreviousBalance}`
+                              : `Ledger: ${sym}${ledgerPreviousBalance}`}
+                          </button>
+                        )}
+                    </div>
+
+                    {customerOldBalance > 0 && (
+                      <div className="flex items-center justify-between bg-amber-100/80 border border-amber-300 px-2.5 py-1.5 rounded-xl text-xs">
+                        <span className="font-black text-amber-950">
+                          {isBn
+                            ? 'সর্বমোট হিসাব (নতুন + পুরানা):'
+                            : 'Net Payable (New + Prev Bal):'}
+                        </span>
+                        <span className="font-mono font-black text-rose-700 text-sm sm:text-base tabular-nums">
+                          {sym}
+                          {(grandTotal + customerOldBalance).toFixed(2)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {/* Print Discount Bill Option */}
               {rawDiscount > 0 && (

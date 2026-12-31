@@ -803,10 +803,13 @@ export class ThermalPrinterService {
         slipLines.push(padBetween('DUE (BAKI):', `${sym}${dueAmtFull.toFixed(2)}`));
       }
 
-      const prevBalSlip =
-        settings.showPreviousBalanceOnBill !== false
-          ? Math.max(0, Number(bill.previousBalance) || 0)
-          : 0;
+      const shouldShowPrevSlip =
+        bill.includePreviousBalance !== undefined
+          ? bill.includePreviousBalance
+          : settings.showPreviousBalanceOnBill !== false;
+      const prevBalSlip = shouldShowPrevSlip
+        ? Math.max(0, Number(bill.previousBalance) || 0)
+        : 0;
       if (prevBalSlip > 0) {
         const netDueSlip =
           prevBalSlip + (isEstimate ? bill.grandTotal : isDueFull ? dueAmtFull : 0);
@@ -1140,10 +1143,13 @@ export class ThermalPrinterService {
       lines.push(padBetween('DUE (BAKI):', `${sym}${dueAmtFull.toFixed(2)}`));
     }
 
-    const prevBalMain =
-      settings.showPreviousBalanceOnBill !== false
-        ? Math.max(0, Number(bill.previousBalance) || 0)
-        : 0;
+    const shouldShowPrevMain =
+      bill.includePreviousBalance !== undefined
+        ? bill.includePreviousBalance
+        : settings.showPreviousBalanceOnBill !== false;
+    const prevBalMain = shouldShowPrevMain
+      ? Math.max(0, Number(bill.previousBalance) || 0)
+      : 0;
     if (prevBalMain > 0) {
       const netDueMain =
         prevBalMain + (isEstimate ? bill.grandTotal : isDueFull ? dueAmtFull : 0);

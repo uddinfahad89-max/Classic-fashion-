@@ -168,6 +168,7 @@ export interface BillInvoice {
   changeAmount: number;
   balance?: number;
   previousBalance?: number;
+  includePreviousBalance?: boolean;
   currentBalance?: number;
   // Estimate vs Tax Invoice
   isEstimate?: boolean;

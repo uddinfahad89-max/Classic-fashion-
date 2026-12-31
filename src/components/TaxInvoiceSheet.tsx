@@ -79,10 +79,13 @@ export const TaxInvoiceSheet: React.FC<TaxInvoiceSheetProps> = ({
     ? bill.balance
     : Math.max(0, displayedGrandTotal - paidAmount);
 
-  const prevBalance =
-    settings.showPreviousBalanceOnBill !== false
-      ? Math.max(0, Number(bill.previousBalance) || 0)
-      : 0;
+  const shouldShowPrevBal =
+    bill.includePreviousBalance !== undefined
+      ? bill.includePreviousBalance
+      : settings.showPreviousBalanceOnBill !== false;
+  const prevBalance = shouldShowPrevBal
+    ? Math.max(0, Number(bill.previousBalance) || 0)
+    : 0;
   const netTotalBalance =
     prevBalance > 0
       ? prevBalance + (isBillEstimate ? displayedGrandTotal : balance)
