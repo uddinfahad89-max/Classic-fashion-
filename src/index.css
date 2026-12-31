@@ -40,7 +40,8 @@
 #thermal-print-root,
 #invoice-print-root,
 #stock-report-print-root,
-#monthly-report-print-root {
+#monthly-report-print-root,
+#purchase-notes-print-root {
   display: none;
 }
 
@@ -65,10 +66,11 @@
     display: none !important;
   }
 
-  /* Show dedicated tax invoice, stock report, or monthly report print root if active */
+  /* Show dedicated tax invoice, stock report, monthly report, or purchase notes print root if active */
   #invoice-print-root.active-print,
   #stock-report-print-root.active-print,
-  #monthly-report-print-root.active-print {
+  #monthly-report-print-root.active-print,
+  #purchase-notes-print-root.active-print {
     display: block !important;
     position: static !important;
     width: 100% !important;

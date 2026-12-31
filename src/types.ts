@@ -511,6 +511,23 @@ export interface PurchaseTrip {
   deletedBy?: string;
 }
 
+export interface PurchaseNoteItem {
+  id: string;
+  title: string; // e.g. 'সুতি শাড়ি শেষ হয়ে গেছে' / item name
+  quantityNote?: string; // e.g. '১০ পিস' / '২ ডজন'
+  note?: string; // supplier or extra note
+  priority?: 'urgent' | 'normal';
+  status: 'pending' | 'bought';
+  createdAt: number;
+  updatedAt: number;
+  dateFormatted: string;
+  userId?: string;
+  storeId?: string;
+  isDeleted?: boolean;
+  deletedAt?: number | string;
+  deletedBy?: string;
+}
+
 // ----------------------------------------------------
 // Staff Management & Biometric Attendance Types
 // ----------------------------------------------------

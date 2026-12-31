@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ShoppingBag,
   Plus,
@@ -31,11 +32,15 @@ import {
   Check,
   MoreVertical,
   Camera,
+  StickyNote,
+  Share2,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   PurchaseTrip,
   PurchaseExpenseItem,
   PurchaseExpenseCategory,
+  PurchaseNoteItem,
   ThermalPrinterSettings,
   Language,
   BillInvoice,
@@ -43,9 +48,13 @@ import {
 import { translations, getCategoryBadge } from '../utils/i18n';
 import { KhatabookEntryModal, KhatabookEntryPayload } from './KhatabookEntryModal';
 import { useBackHandler } from '../utils/useBackHandler';
+import { openExternalUrlSafe } from '../utils/whatsappHelper';
+import { thermalPrinterService } from '../services/thermalPrinterService';
+import { storageService } from '../services/storageService';
 
 interface PurchaseTripTabProps {
   trips: PurchaseTrip[];
+  purchaseNotes?: PurchaseNoteItem[];
   settings: ThermalPrinterSettings;
   language: Language;
   onOpenCalculator?: () => void;
@@ -73,6 +82,16 @@ interface PurchaseTripTabProps {
   onUpdateTripStatus: (tripId: string, status: 'active' | 'completed') => void;
   onDeleteTrip: (tripId: string) => void;
   onSyncTripToCashbook: (trip: PurchaseTrip) => void;
+  onSavePurchaseNote?: (input: {
+    id?: string;
+    title: string;
+    quantityNote?: string;
+    note?: string;
+    priority?: 'urgent' | 'normal';
+    status?: 'pending' | 'bought';
+  }) => void;
+  onTogglePurchaseNote?: (noteId: string) => void;
+  onDeletePurchaseNote?: (noteId: string) => void;
   onPrintTripSlip: (bill: BillInvoice) => void;
   onOpenRecycleBin?: () => void;
   onOpenPurchaseBillUpload?: () => void;
@@ -80,6 +99,7 @@ interface PurchaseTripTabProps {
 
 export const PurchaseTripTab: React.FC<PurchaseTripTabProps> = ({
   trips,
+  purchaseNotes = [],
   settings,
   language,
   onOpenCalculator,
@@ -91,6 +111,9 @@ export const PurchaseTripTab: React.FC<PurchaseTripTabProps> = ({
   onUpdateTripStatus,
   onDeleteTrip,
   onSyncTripToCashbook,
+  onSavePurchaseNote,
+  onTogglePurchaseNote,
+  onDeletePurchaseNote,
   onPrintTripSlip,
   onOpenRecycleBin,
   onOpenPurchaseBillUpload,
@@ -101,8 +124,26 @@ export const PurchaseTripTab: React.FC<PurchaseTripTabProps> = ({
 
   // Filters & Views
   const [searchTerm, setSearchTerm] = useState('');
-  const [activeView, setActiveView] = useState<'purchases' | 'trips'>('purchases');
+  const [activeView, setActiveView] = useState<'purchases' | 'trips' | 'notes'>('purchases');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+
+  // Shop Out-of-Stock / Purchase Note Composer State
+  const [noteTitleInput, setNoteTitleInput] = useState('');
+  const [noteQtyInput, setNoteQtyInput] = useState('');
+  const [noteExtraInput, setNoteExtraInput] = useState('');
+  const [notePriority, setNotePriority] = useState<'normal' | 'urgent'>('normal');
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteStatusFilter, setNoteStatusFilter] = useState<'pending' | 'bought' | 'all'>('pending');
+  const noteInputRef = useRef<HTMLInputElement>(null);
+
+  // Print Restock Notes List Modal & Print State
+  const [isNotesPrintModalOpen, setIsNotesPrintModalOpen] = useState(false);
+  const [isPrintingNotesSheet, setIsPrintingNotesSheet] = useState(false);
+  const [isThermalPrintingNotes, setIsThermalPrintingNotes] = useState(false);
+  const [thermalNotesPrintStatus, setThermalNotesPrintStatus] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   // Modals state
   const [isAddPurchaseModalOpen, setIsAddPurchaseModalOpen] = useState(false);
@@ -123,6 +164,28 @@ export const PurchaseTripTab: React.FC<PurchaseTripTabProps> = ({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  useEffect(() => {
+    if (!isPrintingNotesSheet) return;
+    const cleanup = () => setIsPrintingNotesSheet(false);
+    window.addEventListener('afterprint', cleanup);
+    const timer = window.setTimeout(() => {
+      window.print();
+    }, 80);
+    const fallbackTimer = window.setTimeout(() => {
+      setIsPrintingNotesSheet(false);
+    }, 60000);
+    return () => {
+      window.removeEventListener('afterprint', cleanup);
+      window.clearTimeout(timer);
+      window.clearTimeout(fallbackTimer);
+    };
+  }, [isPrintingNotesSheet]);
+
+  useBackHandler('purchaseNotesPrintModal', isNotesPrintModalOpen, () => {
+    setIsNotesPrintModalOpen(false);
+    return true;
+  }, 40);
 
   useBackHandler('purchaseAddExpenseModal', isAddPurchaseModalOpen, () => {
     setIsAddPurchaseModalOpen(false);
@@ -224,6 +287,320 @@ export const PurchaseTripTab: React.FC<PurchaseTripTabProps> = ({
   const filteredPurchasesTotal = useMemo(() => {
     return filteredPurchases.reduce((sum, p) => sum + p.amount, 0);
   }, [filteredPurchases]);
+
+  // Shop Purchase Notes Helpers
+  const pendingNotesCount = useMemo(
+    () => purchaseNotes.filter((n) => n.status === 'pending').length,
+    [purchaseNotes]
+  );
+  const boughtNotesCount = useMemo(
+    () => purchaseNotes.filter((n) => n.status === 'bought').length,
+    [purchaseNotes]
+  );
+
+  const filteredNotes = useMemo(() => {
+    const q = searchTerm.toLowerCase().trim();
+    return purchaseNotes
+      .filter((n) => {
+        if (noteStatusFilter !== 'all' && n.status !== noteStatusFilter) return false;
+        if (!q) return true;
+        return (
+          n.title.toLowerCase().includes(q) ||
+          (n.quantityNote && n.quantityNote.toLowerCase().includes(q)) ||
+          (n.note && n.note.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+        if (a.priority === 'urgent' && b.priority !== 'urgent') return -1;
+        if (b.priority === 'urgent' && a.priority !== 'urgent') return 1;
+        return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);
+      });
+  }, [purchaseNotes, noteStatusFilter, searchTerm]);
+
+  const handleSubmitNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = noteTitleInput.trim();
+    if (!cleanTitle || !onSavePurchaseNote) return;
+    onSavePurchaseNote({
+      id: editingNoteId || undefined,
+      title: cleanTitle,
+      quantityNote: noteQtyInput.trim() || undefined,
+      note: noteExtraInput.trim() || undefined,
+      priority: notePriority,
+      status: 'pending',
+    });
+    setNoteTitleInput('');
+    setNoteQtyInput('');
+    setNoteExtraInput('');
+    setNotePriority('normal');
+    setEditingNoteId(null);
+  };
+
+  const handleShareNotesOnWhatsApp = () => {
+    const pending = purchaseNotes.filter((n) => n.status === 'pending');
+    if (pending.length === 0) return;
+    const storeName = settings.storeName?.trim() || (isBn ? 'আমার দোকান' : 'My Store');
+    const lines = pending.map((n, idx) => {
+      const urg = n.priority === 'urgent' ? '🔥 ' : '';
+      const qty = n.quantityNote ? ` (${n.quantityNote})` : '';
+      const extra = n.note ? ` — ${n.note}` : '';
+      return `${idx + 1}. ${urg}${n.title}${qty}${extra}`;
+    });
+    const text =
+      `📝 *${storeName} — ${isBn ? 'দোকানের শেষ হওয়া মাল / কেনার লিস্ট' : 'Shop Restock List'}*\n` +
+      `----------------------------------\n` +
+      `${lines.join('\n')}\n` +
+      `----------------------------------\n` +
+      `${isBn ? 'মোট আইটেম' : 'Total Items'}: ${pending.length}`;
+    openExternalUrlSafe(`https://wa.me/?text=${encodeURIComponent(text)}`);
+  };
+
+  // Thermal Bitmap Print for Restock Notes List (supports both Bengali & English cleanly)
+  const handleThermalPrintNotesList = async () => {
+    if (filteredNotes.length === 0 || isThermalPrintingNotes) return;
+    setIsThermalPrintingNotes(true);
+    setThermalNotesPrintStatus(null);
+
+    try {
+      // Ensure Bluetooth printer is connected (or prompt user to pair)
+      if (!thermalPrinterService.getIsConnected()) {
+        const reconnected = await thermalPrinterService.autoReconnect();
+        if (!reconnected) {
+          const connectRes = await thermalPrinterService.connectBluetooth();
+          if (!connectRes.success) {
+            setThermalNotesPrintStatus({
+              type: 'error',
+              message:
+                connectRes.message ||
+                (isBn
+                  ? 'ব্লুটুথ প্রিন্টার কানেক্ট করা যায়নি। নিচের "PDF / পেজ প্রিন্ট" ব্যবহার করুন।'
+                  : 'Could not connect Bluetooth printer. Use "Print / Save PDF" instead.'),
+            });
+            setIsThermalPrintingNotes(false);
+            return;
+          }
+        }
+      }
+
+      const paperWidth = settings.paperWidth === '80mm' ? '80mm' : '58mm';
+      const canvasWidth = paperWidth === '80mm' ? 576 : 384;
+      const paddingX = 12;
+      const maxTextWidth = canvasWidth - paddingX * 2;
+      const storeName = settings.storeName?.trim() || (isBn ? 'আমার দোকান' : 'MY STORE');
+      const nowStr = `${new Date().toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      })} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+
+      // Measure canvas lines using helper context
+      const measureCanvas = document.createElement('canvas');
+      measureCanvas.width = canvasWidth;
+      measureCanvas.height = 100;
+      const mCtx = measureCanvas.getContext('2d');
+      if (!mCtx) {
+        setIsThermalPrintingNotes(false);
+        return;
+      }
+
+      const wrapTextLines = (text: string, font: string, maxW: number): string[] => {
+        mCtx.font = font;
+        const words = text.split(/\s+/);
+        const lines: string[] = [];
+        let current = '';
+        for (const w of words) {
+          const test = current ? `${current} ${w}` : w;
+          if (mCtx.measureText(test).width <= maxW) {
+            current = test;
+          } else {
+            if (current) lines.push(current);
+            current = w;
+          }
+        }
+        if (current) lines.push(current);
+        return lines.length > 0 ? lines : [''];
+      };
+
+      const titleFont = paperWidth === '80mm' ? 'bold 26px sans-serif' : 'bold 21px sans-serif';
+      const subFont = paperWidth === '80mm' ? 'bold 18px sans-serif' : 'bold 15px sans-serif';
+      const itemFont = paperWidth === '80mm' ? 'bold 21px sans-serif' : 'bold 17px sans-serif';
+      const metaFont = paperWidth === '80mm' ? '17px sans-serif' : '14px sans-serif';
+      const lineStep = paperWidth === '80mm' ? 28 : 22;
+      const metaStep = paperWidth === '80mm' ? 22 : 18;
+
+      const listHeading =
+        noteStatusFilter === 'pending'
+          ? isBn
+            ? 'মাল কেনার লিস্ট (বাকি)'
+            : 'RESTOCK LIST (PENDING)'
+          : noteStatusFilter === 'bought'
+          ? isBn
+            ? 'কেনা হয়ে যাওয়া তালিকা'
+            : 'BOUGHT ITEMS LIST'
+          : isBn
+          ? 'দোকানের সব মালের নোট'
+          : 'ALL RESTOCK NOTES';
+
+      interface RenderBlock {
+        primaryLines: string[];
+        metaLines: string[];
+        isUrgent: boolean;
+        isBought: boolean;
+      }
+
+      const blocks: RenderBlock[] = filteredNotes.map((item, idx) => {
+        const prefix = `${idx + 1}. ${item.status === 'bought' ? '[✓]' : '[ ]'} `;
+        const urgTag = item.priority === 'urgent' && item.status !== 'bought' ? ' [জরুরি]' : '';
+        const qtyTag = item.quantityNote ? ` — ${item.quantityNote}` : '';
+        const primaryLines = wrapTextLines(
+          `${prefix}${item.title}${qtyTag}${urgTag}`,
+          itemFont,
+          maxTextWidth
+        );
+        const metaParts: string[] = [];
+        if (item.note) metaParts.push(item.note);
+        const metaLines =
+          metaParts.length > 0
+            ? wrapTextLines(`   ↳ ${metaParts.join(' | ')}`, metaFont, maxTextWidth)
+            : [];
+        return {
+          primaryLines,
+          metaLines,
+          isUrgent: item.priority === 'urgent' && item.status !== 'bought',
+          isBought: item.status === 'bought',
+        };
+      });
+
+      // Calculate exact height needed
+      let totalHeight = 20;
+      totalHeight += 34; // Store Name
+      totalHeight += 26; // Heading
+      totalHeight += 24; // Date
+      totalHeight += 18; // Divider
+      for (const b of blocks) {
+        totalHeight += b.primaryLines.length * lineStep;
+        totalHeight += b.metaLines.length * metaStep;
+        totalHeight += 10; // row gap
+      }
+      totalHeight += 18; // bottom divider
+      totalHeight += 32; // total count
+      totalHeight += 36; // feed margin
+
+      const canvas = document.createElement('canvas');
+      canvas.width = canvasWidth;
+      canvas.height = totalHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        setIsThermalPrintingNotes(false);
+        return;
+      }
+
+      // Pure white background + crisp black ink
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvasWidth, totalHeight);
+      ctx.fillStyle = '#000000';
+      ctx.strokeStyle = '#000000';
+
+      let y = 26;
+      ctx.textAlign = 'center';
+      ctx.font = titleFont;
+      ctx.fillText(storeName.slice(0, 28), canvasWidth / 2, y);
+      y += 28;
+
+      ctx.font = subFont;
+      ctx.fillText(listHeading, canvasWidth / 2, y);
+      y += 24;
+
+      ctx.font = metaFont;
+      ctx.fillText(nowStr, canvasWidth / 2, y);
+      y += 14;
+
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(paddingX, y);
+      ctx.lineTo(canvasWidth - paddingX, y);
+      ctx.stroke();
+      y += 24;
+
+      ctx.textAlign = 'left';
+      for (const b of blocks) {
+        ctx.font = itemFont;
+        for (const l of b.primaryLines) {
+          ctx.fillText(l, paddingX, y);
+          y += lineStep;
+        }
+        if (b.metaLines.length > 0) {
+          ctx.font = metaFont;
+          for (const ml of b.metaLines) {
+            ctx.fillText(ml, paddingX, y);
+            y += metaStep;
+          }
+        }
+        // Subtle dashed separator line
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(paddingX, y - 8);
+        ctx.lineTo(canvasWidth - paddingX, y - 8);
+        ctx.stroke();
+        ctx.restore();
+        y += 10;
+      }
+
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(paddingX, y);
+      ctx.lineTo(canvasWidth - paddingX, y);
+      ctx.stroke();
+      y += 26;
+
+      ctx.textAlign = 'center';
+      ctx.font = subFont;
+      ctx.fillText(
+        `${isBn ? 'মোট আইটেম' : 'Total Items'}: ${filteredNotes.length}`,
+        canvasWidth / 2,
+        y
+      );
+
+      const printerPrefs = storageService.getBarcodePrinterPreferences();
+      const darknessThreshold =
+        printerPrefs.darknessMode === 'extra_dark'
+          ? 215
+          : printerPrefs.darknessMode === 'dark'
+          ? 190
+          : 165;
+      const result = await thermalPrinterService.printLabelBitmapViaBluetooth(
+        canvas,
+        1,
+        paperWidth,
+        darknessThreshold,
+        'escpos',
+        paperWidth === '80mm' ? 80 : 58,
+        Math.round(totalHeight / 8),
+        printerPrefs.invertPolarity !== false
+      );
+
+      setThermalNotesPrintStatus({
+        type: result.success ? 'success' : 'error',
+        message: result.success
+          ? isBn
+            ? 'থার্মাল প্রিন্টারে লিস্ট প্রিন্ট সম্পন্ন হয়েছে!'
+            : 'Restock list printed on thermal printer!'
+          : result.message,
+      });
+    } catch (err: any) {
+      setThermalNotesPrintStatus({
+        type: 'error',
+        message:
+          err?.message ||
+          (isBn ? 'থার্মাল প্রিন্ট করতে সমস্যা হয়েছে' : 'Failed to print via thermal printer'),
+      });
+    } finally {
+      setIsThermalPrintingNotes(false);
+    }
+  };
 
   // Handle Create Trip submit
   const handleCreateTripSubmit = (e: React.FormEvent) => {
@@ -510,34 +887,100 @@ export const PurchaseTripTab: React.FC<PurchaseTripTabProps> = ({
           </div>
         </div>
 
-        {/* View Mode Toggle: Purchases Ledger vs Shopping Trips */}
-        <div className="grid grid-cols-2 gap-1 bg-stone-100 p-1 rounded-2xl text-xs font-bold">
+        {/* View Mode Toggle: Purchases Ledger vs Shopping Trips vs Stock Notes */}
+        <div className="grid grid-cols-3 gap-1 bg-stone-100 p-1 rounded-2xl text-[11px] sm:text-xs font-bold">
           <button
             type="button"
             onClick={() => setActiveView('purchases')}
-            className={`py-1.5 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`py-1.5 px-1 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1 ${
               activeView === 'purchases'
                 ? 'bg-white text-stone-900 shadow-2xs'
                 : 'text-stone-500 hover:text-stone-800'
             }`}
           >
-            <Tag className="w-3.5 h-3.5" />
-            <span>{isBn ? 'পণ্য ও সাপ্লায়ার লেজার' : 'Purchase Items'} ({allPurchases.length})</span>
+            <Tag className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{isBn ? 'পণ্য লেজার' : 'Purchases'} ({allPurchases.length})</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveView('trips')}
-            className={`py-1.5 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`py-1.5 px-1 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1 ${
               activeView === 'trips'
                 ? 'bg-white text-stone-900 shadow-2xs'
                 : 'text-stone-500 hover:text-stone-800'
             }`}
           >
-            <ShoppingBag className="w-3.5 h-3.5" />
-            <span>{isBn ? 'বাজার ট্রিপ তালিকা' : 'Market Trips'} ({trips.length})</span>
+            <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{isBn ? 'ট্রিপ' : 'Trips'} ({trips.length})</span>
+          </button>
+          <button
+            type="button"
+            id="btn-purchase-notes-tab"
+            onClick={() => {
+              setActiveView('notes');
+              setTimeout(() => noteInputRef.current?.focus(), 60);
+            }}
+            className={`py-1.5 px-1 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1 ${
+              activeView === 'notes'
+                ? 'bg-amber-500 text-white shadow-2xs font-black'
+                : pendingNotesCount > 0
+                ? 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+                : 'text-stone-500 hover:text-stone-800'
+            }`}
+          >
+            <StickyNote className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{isBn ? 'মালের নোট' : 'Notes'}</span>
+            {pendingNotesCount > 0 && (
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-black leading-tight ${
+                  activeView === 'notes'
+                    ? 'bg-white text-amber-700'
+                    : 'bg-rose-600 text-white'
+                }`}
+              >
+                {pendingNotesCount}
+              </span>
+            )}
           </button>
         </div>
       </div>
+
+      {/* Quick Out-of-Stock Note Access Banner when on Purchases/Trips view */}
+      {activeView !== 'notes' && (
+        <button
+          type="button"
+          onClick={() => {
+            setActiveView('notes');
+            setTimeout(() => noteInputRef.current?.focus(), 60);
+          }}
+          className={`w-full px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs ${
+            pendingNotesCount > 0
+              ? 'bg-amber-50 hover:bg-amber-100/90 border-amber-300 text-amber-950'
+              : 'bg-white hover:bg-stone-50 border-stone-200 text-stone-700'
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0 text-xs font-bold">
+            <StickyNote
+              className={`w-4 h-4 shrink-0 ${
+                pendingNotesCount > 0 ? 'text-amber-600' : 'text-blue-600'
+              }`}
+            />
+            <span className="truncate">
+              {pendingNotesCount > 0
+                ? isBn
+                  ? `দোকানের শেষ হওয়া মালের নোট: ${pendingNotesCount}টি আইটেম কেনা বাকি`
+                  : `Shop Restock Notes: ${pendingNotesCount} pending items`
+                : isBn
+                ? 'দোকানের কোনো মাল শেষ হলে এখানে নোট লিখে রাখুন'
+                : 'Write a note when any shop item runs out'}
+            </span>
+          </span>
+          <span className="px-2.5 py-1 rounded-xl bg-amber-600 text-white text-[11px] font-extrabold shrink-0 flex items-center gap-1">
+            <Plus className="w-3 h-3 stroke-[2.5]" />
+            <span>{isBn ? 'নোট লিখুন' : 'Write Note'}</span>
+          </span>
+        </button>
+      )}
 
       {/* 2. SEARCH & CATEGORY FILTER BAR */}
       <div className="space-y-2">
@@ -548,7 +991,11 @@ export const PurchaseTripTab: React.FC<PurchaseTripTabProps> = ({
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder={
-              isBn
+              activeView === 'notes'
+                ? isBn
+                  ? 'নোট বা শেষ হওয়া মালের নাম দিয়ে খুঁজুন...'
+                  : 'Search restock notes...'
+                : isBn
                 ? 'সাপ্লায়ার, পণ্যের বিবরণ বা মার্কেট দিয়ে খুঁজুন...'
                 : 'Search by Supplier, item, or market...'
             }
@@ -615,8 +1062,319 @@ export const PurchaseTripTab: React.FC<PurchaseTripTabProps> = ({
         )}
       </div>
 
-      {/* 3. MAIN VIEW: SUPPLIER / PURCHASE LEDGER LIST */}
-      {activeView === 'purchases' ? (
+      {/* 3. MAIN VIEW: SHOP RESTOCK NOTES / SUPPLIER LEDGER / MARKET TRIPS */}
+      {activeView === 'notes' ? (
+        <div className="space-y-3">
+          {/* Note Writer Card (দোকানের শেষ হওয়া মাল লিখে রাখার জায়গা) */}
+          <form
+            id="purchase-note-composer-form"
+            onSubmit={handleSubmitNote}
+            className="bg-white rounded-3xl p-3.5 sm:p-4 border border-amber-300/90 shadow-xs space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                  <StickyNote className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs sm:text-sm font-black text-stone-900">
+                    {editingNoteId
+                      ? isBn
+                        ? 'নোট এডিট করুন'
+                        : 'Edit Restock Note'
+                      : isBn
+                      ? 'দোকানের শেষ হওয়া মাল / কেনার নোট লিখুন'
+                      : 'Add Out-of-Stock / Purchase Note'}
+                  </h3>
+                  <p className="text-[10px] text-stone-500">
+                    {isBn
+                      ? 'দোকানে কোন মাল শেষ হলে বা আনতে হলে এখানে লিখে সেভ করে রাখুন'
+                      : 'Write items that ran out in shop so you remember to buy them'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setNotePriority((prev) => (prev === 'urgent' ? 'normal' : 'urgent'))
+                }
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
+                  notePriority === 'urgent'
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                    : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3" />
+                <span>{isBn ? 'জরুরি' : 'Urgent'}</span>
+              </button>
+            </div>
+
+            <input
+              ref={noteInputRef}
+              id="purchase-note-title-input"
+              type="text"
+              required
+              value={noteTitleInput}
+              onChange={(e) => setNoteTitleInput(e.target.value)}
+              placeholder={
+                isBn
+                  ? 'কোন মাল শেষ হয়েছে লিখুন (যেমন: সাদা শার্ট M সাইজ, সুতি শাড়ি...)'
+                  : 'Item name / what ran out (e.g. White Shirt Size M)...'
+              }
+              className="w-full px-3.5 py-2.5 bg-amber-50/40 border border-amber-300 rounded-xl text-xs sm:text-sm font-bold text-stone-900 placeholder-stone-400 focus:outline-none focus:border-amber-600 focus:bg-white transition-all"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={noteQtyInput}
+                onChange={(e) => setNoteQtyInput(e.target.value)}
+                placeholder={
+                  isBn ? 'কত পিস / পরিমাণ (ঐচ্ছিক)' : 'Qty / Size (Optional)'
+                }
+                className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-xl text-xs font-semibold text-stone-800 placeholder-stone-400 focus:outline-none focus:border-amber-500 focus:bg-white"
+              />
+              <input
+                type="text"
+                value={noteExtraInput}
+                onChange={(e) => setNoteExtraInput(e.target.value)}
+                placeholder={
+                  isBn ? 'বিস্তারিত নোট / দোকান (ঐচ্ছিক)' : 'Extra note / supplier'
+                }
+                className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-xl text-xs font-semibold text-stone-800 placeholder-stone-400 focus:outline-none focus:border-amber-500 focus:bg-white"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              {editingNoteId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingNoteId(null);
+                    setNoteTitleInput('');
+                    setNoteQtyInput('');
+                    setNoteExtraInput('');
+                    setNotePriority('normal');
+                  }}
+                  className="px-3.5 py-2.5 rounded-xl border border-stone-200 text-xs font-bold text-stone-600 hover:bg-stone-100 cursor-pointer"
+                >
+                  {isBn ? 'বাতিল' : 'Cancel'}
+                </button>
+              )}
+              <button
+                type="submit"
+                id="btn-save-purchase-note"
+                disabled={!noteTitleInput.trim()}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-all"
+              >
+                <Check className="w-4 h-4 stroke-[2.5]" />
+                <span>
+                  {editingNoteId
+                    ? isBn
+                      ? 'নোট আপডেট করুন'
+                      : 'Update Note'
+                    : isBn
+                    ? 'নোট সেভ করুন'
+                    : 'Save Note'}
+                </span>
+              </button>
+            </div>
+          </form>
+
+          {/* Filter, Print & WhatsApp Shopping List Share Bar */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setNoteStatusFilter('pending')}
+                className={`px-3 py-1 rounded-xl text-xs font-bold cursor-pointer transition-all ${
+                  noteStatusFilter === 'pending'
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'
+                }`}
+              >
+                {isBn ? 'কেনা বাকি' : 'Pending'} ({pendingNotesCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setNoteStatusFilter('bought')}
+                className={`px-3 py-1 rounded-xl text-xs font-bold cursor-pointer transition-all ${
+                  noteStatusFilter === 'bought'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'
+                }`}
+              >
+                {isBn ? 'কেনা হয়েছে' : 'Bought'} ({boughtNotesCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setNoteStatusFilter('all')}
+                className={`px-3 py-1 rounded-xl text-xs font-bold cursor-pointer transition-all ${
+                  noteStatusFilter === 'all'
+                    ? 'bg-stone-900 text-white shadow-2xs'
+                    : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'
+                }`}
+              >
+                {isBn ? 'সব' : 'All'} ({purchaseNotes.length})
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {filteredNotes.length > 0 && (
+                <button
+                  id="btn-print-purchase-notes"
+                  type="button"
+                  onClick={() => {
+                    setThermalNotesPrintStatus(null);
+                    setIsNotesPrintModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-extrabold flex items-center gap-1.5 shadow-2xs cursor-pointer transition-all"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'লিস্ট প্রিন্ট' : 'Print List'}</span>
+                </button>
+              )}
+
+              {pendingNotesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleShareNotesOnWhatsApp}
+                  className="px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-white text-[11px] font-extrabold flex items-center gap-1.5 shadow-2xs cursor-pointer transition-all"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'WhatsApp লিস্ট' : 'WhatsApp'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Notes List */}
+          {filteredNotes.length === 0 ? (
+            <div className="bg-white rounded-3xl p-8 text-center border border-stone-200 space-y-1.5">
+              <StickyNote className="w-9 h-9 text-amber-300 mx-auto" />
+              <p className="text-xs font-bold text-stone-700">
+                {noteStatusFilter === 'pending'
+                  ? isBn
+                    ? 'এই মুহূর্তে কেনার মতো কোনো বাকি নোট নেই'
+                    : 'No pending restock notes'
+                  : isBn
+                  ? 'কোনো নোট পাওয়া যায়নি'
+                  : 'No notes found'}
+              </p>
+              <p className="text-[11px] text-stone-400">
+                {isBn
+                  ? 'উপরের বক্সে দোকানের শেষ হয়ে যাওয়া মালের নাম লিখে সেভ করুন'
+                  : 'Use the box above to write down any item that ran out'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredNotes.map((item) => {
+                const isBought = item.status === 'bought';
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-2xl border p-3 sm:p-3.5 shadow-2xs transition-all flex items-start justify-between gap-2.5 ${
+                      isBought
+                        ? 'bg-emerald-50/50 border-emerald-200/80 opacity-80'
+                        : item.priority === 'urgent'
+                        ? 'bg-rose-50/50 border-rose-300'
+                        : 'bg-white border-stone-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => onTogglePurchaseNote?.(item.id)}
+                        className={`mt-0.5 w-6 h-6 rounded-lg border-2 flex items-center justify-center shrink-0 cursor-pointer transition-all ${
+                          isBought
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-white border-amber-400 hover:border-emerald-600 text-transparent hover:text-emerald-500'
+                        }`}
+                        title={
+                          isBought
+                            ? isBn
+                              ? 'আবার বাকি হিসেবে রাখুন'
+                              : 'Mark pending'
+                            : isBn
+                            ? 'কেনা হয়ে গেছে (টিক দিন)'
+                            : 'Mark as bought'
+                        }
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </button>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`text-xs sm:text-sm font-bold break-words ${
+                              isBought
+                                ? 'line-through text-stone-500'
+                                : 'text-stone-900'
+                            }`}
+                          >
+                            {item.title}
+                          </span>
+                          {item.priority === 'urgent' && !isBought && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black">
+                              {isBn ? 'জরুরি' : 'Urgent'}
+                            </span>
+                          )}
+                          {item.quantityNote && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-extrabold">
+                              {item.quantityNote}
+                            </span>
+                          )}
+                        </div>
+                        {item.note && (
+                          <p className="text-xs text-stone-600 mt-0.5 break-words">
+                            {item.note}
+                          </p>
+                        )}
+                        <div className="text-[10px] text-stone-400 mt-1 flex items-center gap-2">
+                          <span>{item.dateFormatted}</span>
+                          {isBought && (
+                            <span className="text-emerald-700 font-bold">
+                              ✓ {isBn ? 'কেনা সম্পন্ন' : 'Bought'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingNoteId(item.id);
+                          setNoteTitleInput(item.title);
+                          setNoteQtyInput(item.quantityNote || '');
+                          setNoteExtraInput(item.note || '');
+                          setNotePriority(item.priority || 'normal');
+                          noteInputRef.current?.focus();
+                        }}
+                        className="p-1.5 rounded-xl text-stone-400 hover:text-blue-600 hover:bg-blue-50 cursor-pointer transition-colors"
+                        title={isBn ? 'এডিট করুন' : 'Edit'}
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeletePurchaseNote?.(item.id)}
+                        className="p-1.5 rounded-xl text-stone-300 hover:text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors"
+                        title={isBn ? 'মুছুন' : 'Delete'}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : activeView === 'purchases' ? (
         <div className="space-y-2">
           {filteredPurchases.length === 0 ? (
             <div className="bg-white rounded-3xl p-10 text-center border border-stone-200 space-y-2">
@@ -1035,6 +1793,266 @@ export const PurchaseTripTab: React.FC<PurchaseTripTabProps> = ({
           language={language}
         />
       )}
+
+      {/* 9. MODAL: PRINT RESTOCK / OUT-OF-STOCK NOTES LIST */}
+      {isNotesPrintModalOpen && (
+        <div
+          id="purchase-notes-print-modal-backdrop"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-stone-950/65 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div
+            id="purchase-notes-print-modal-card"
+            className="w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-stone-200 overflow-hidden flex flex-col max-h-[90vh]"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-stone-100 bg-stone-50">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-stone-900 text-white flex items-center justify-center">
+                  <Printer className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-stone-900">
+                    {isBn ? 'মালের নোট / কেনার লিস্ট প্রিন্ট' : 'Print Shop Restock List'}
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    {isBn
+                      ? `মোট ${filteredNotes.length}টি আইটেম • কাগজ / PDF অথবা থার্মাল প্রিন্টার`
+                      : `${filteredNotes.length} items • Print Page/PDF or Thermal Roll`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsNotesPrintModalOpen(false)}
+                className="p-1.5 rounded-xl text-stone-400 hover:text-stone-700 hover:bg-stone-200/60 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Print Action Bar */}
+            <div className="px-4 py-3 bg-stone-50/70 border-b border-stone-200 space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  id="btn-trigger-notes-page-print"
+                  type="button"
+                  onClick={() => setIsPrintingNotesSheet(true)}
+                  className="py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-all"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>{isBn ? 'প্রিন্ট / PDF সেভ (A4 / পেজ)' : 'Print / Save PDF (Page)'}</span>
+                </button>
+
+                <button
+                  id="btn-trigger-notes-thermal-print"
+                  type="button"
+                  disabled={isThermalPrintingNotes}
+                  onClick={handleThermalPrintNotesList}
+                  className="py-2.5 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-all"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>
+                    {isThermalPrintingNotes
+                      ? isBn
+                        ? 'প্রিন্ট হচ্ছে...'
+                        : 'Printing...'
+                      : isBn
+                      ? 'থার্মাল প্রিন্ট (Bluetooth)'
+                      : 'Thermal Print (Bluetooth)'}
+                  </span>
+                </button>
+              </div>
+
+              {thermalNotesPrintStatus && (
+                <div
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border ${
+                    thermalNotesPrintStatus.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-rose-50 text-rose-800 border-rose-200'
+                  }`}
+                >
+                  {thermalNotesPrintStatus.message}
+                </div>
+              )}
+            </div>
+
+            {/* Live Print Sheet Preview */}
+            <div className="flex-1 overflow-y-auto p-4 bg-stone-100">
+              <div className="bg-white border border-stone-300 rounded-2xl p-4 sm:p-5 shadow-xs text-stone-900 space-y-3">
+                <div className="border-b-2 border-stone-900 pb-2.5 flex items-start justify-between gap-2">
+                  <div>
+                    <h4 className="text-base font-black uppercase tracking-tight">
+                      {settings.storeName || (isBn ? 'আমার দোকান' : 'MY STORE')}
+                    </h4>
+                    {settings.storeAddress && (
+                      <p className="text-[11px] text-stone-600">{settings.storeAddress}</p>
+                    )}
+                    {settings.storePhone && (
+                      <p className="text-[11px] text-stone-600">Tel: {settings.storePhone}</p>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <div className="text-xs font-black px-2 py-0.5 bg-stone-900 text-white rounded inline-block">
+                      {noteStatusFilter === 'pending'
+                        ? isBn
+                          ? 'কেনা বাকি লিস্ট'
+                          : 'PENDING RESTOCK'
+                        : noteStatusFilter === 'bought'
+                        ? isBn
+                          ? 'কেনা সম্পন্ন লিস্ট'
+                          : 'BOUGHT LIST'
+                        : isBn
+                        ? 'সব মালের নোট'
+                        : 'ALL NOTES'}
+                    </div>
+                    <p className="text-[11px] text-stone-500 mt-1">
+                      {new Date().toLocaleDateString('en-GB', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </p>
+                  </div>
+                </div>
+
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-stone-800 bg-stone-100 text-left">
+                      <th className="py-1.5 px-2 w-8">#</th>
+                      <th className="py-1.5 px-2 w-8 text-center">☐</th>
+                      <th className="py-1.5 px-2">{isBn ? 'মালের নাম / বিবরণ' : 'Item Name'}</th>
+                      <th className="py-1.5 px-2 text-right">{isBn ? 'পরিমাণ' : 'Qty'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-200">
+                    {filteredNotes.map((item, idx) => (
+                      <tr key={item.id} className="align-top">
+                        <td className="py-2 px-2 font-mono text-stone-500">{idx + 1}</td>
+                        <td className="py-2 px-2 text-center font-bold">
+                          {item.status === 'bought' ? '☑' : '☐'}
+                        </td>
+                        <td className="py-2 px-2">
+                          <div className="font-bold text-stone-900">
+                            {item.title}
+                            {item.priority === 'urgent' && item.status !== 'bought' && (
+                              <span className="ml-1.5 px-1.5 py-0.2 rounded bg-rose-600 text-white text-[9px] font-black">
+                                {isBn ? 'জরুরি' : 'URGENT'}
+                              </span>
+                            )}
+                          </div>
+                          {item.note && (
+                            <div className="text-[11px] text-stone-600 mt-0.5">{item.note}</div>
+                          )}
+                        </td>
+                        <td className="py-2 px-2 text-right font-bold text-stone-800 whitespace-nowrap">
+                          {item.quantityNote || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="border-t-2 border-stone-900 pt-2 flex items-center justify-between text-xs font-extrabold">
+                  <span>{isBn ? 'দোকানের মালের তালিকা' : 'Shop Purchase Checklist'}</span>
+                  <span>
+                    {isBn ? 'মোট আইটেম:' : 'Total Items:'} {filteredNotes.length}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 10. DEDICATED PRINT PORTAL FOR RESTOCK LIST (A4 / PAGE / PDF PRINT) */}
+      {isPrintingNotesSheet &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div id="purchase-notes-print-root" className="active-print bg-white text-black p-4 font-sans">
+            <div className="border-b-2 border-black pb-3 mb-3 flex items-start justify-between gap-4">
+              <div>
+                <h1 className="text-xl font-black uppercase">
+                  {settings.storeName || (isBn ? 'আমার দোকান' : 'MY STORE')}
+                </h1>
+                {settings.storeAddress && <p className="text-xs">{settings.storeAddress}</p>}
+                {settings.storePhone && <p className="text-xs">Tel: {settings.storePhone}</p>}
+              </div>
+              <div className="text-right">
+                <h2 className="text-base font-black">
+                  {isBn ? 'দোকানের শেষ হওয়া মাল / কেনার লিস্ট' : 'SHOP RESTOCK / PURCHASE LIST'}
+                </h2>
+                <p className="text-xs font-bold">
+                  {noteStatusFilter === 'pending'
+                    ? isBn
+                      ? 'কেনা বাকি তালিকা'
+                      : 'Pending Items'
+                    : noteStatusFilter === 'bought'
+                    ? isBn
+                      ? 'কেনা হয়েছে তালিকা'
+                      : 'Bought Items'
+                    : isBn
+                    ? 'সকল নোট'
+                    : 'All Notes'}
+                </p>
+                <p className="text-xs">
+                  {new Date().toLocaleDateString('en-GB', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                  })}{' '}
+                  {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </p>
+              </div>
+            </div>
+
+            <table className="w-full text-sm border-collapse border border-black">
+              <thead>
+                <tr className="bg-stone-100 border-b-2 border-black text-left">
+                  <th className="py-2 px-2.5 border-r border-black w-10">#</th>
+                  <th className="py-2 px-2.5 border-r border-black w-12 text-center">✓</th>
+                  <th className="py-2 px-2.5 border-r border-black">
+                    {isBn ? 'মালের নাম ও বিস্তারিত নোট' : 'Item Name & Notes'}
+                  </th>
+                  <th className="py-2 px-2.5 border-r border-black w-28 text-right">
+                    {isBn ? 'পরিমাণ' : 'Qty / Size'}
+                  </th>
+                  <th className="py-2 px-2.5 w-24 text-center">{isBn ? 'তারিখ' : 'Date'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredNotes.map((item, idx) => (
+                  <tr key={item.id} className="border-b border-black align-top">
+                    <td className="py-2 px-2.5 border-r border-black font-mono">{idx + 1}</td>
+                    <td className="py-2 px-2.5 border-r border-black text-center font-bold text-base">
+                      {item.status === 'bought' ? '☑' : '☐'}
+                    </td>
+                    <td className="py-2 px-2.5 border-r border-black">
+                      <div className="font-bold">
+                        {item.title}
+                        {item.priority === 'urgent' && item.status !== 'bought' && (
+                          <span className="ml-2 px-1.5 py-0.5 border border-black text-[10px] font-black uppercase">
+                            {isBn ? 'জরুরি' : 'URGENT'}
+                          </span>
+                        )}
+                      </div>
+                      {item.note && <div className="text-xs text-stone-700 mt-0.5">{item.note}</div>}
+                    </td>
+                    <td className="py-2 px-2.5 border-r border-black text-right font-bold">
+                      {item.quantityNote || '—'}
+                    </td>
+                    <td className="py-2 px-2.5 text-center text-xs">{item.dateFormatted}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="mt-3 pt-2 border-t-2 border-black flex items-center justify-between text-xs font-bold">
+              <span>{isBn ? 'মোট তালিকাভুক্ত আইটেম:' : 'Total Listed Items:'} {filteredNotes.length}</span>
+              <span>{settings.storeName || ''}</span>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

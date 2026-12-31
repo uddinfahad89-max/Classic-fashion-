@@ -14,6 +14,7 @@ import {
   Language,
   PurchaseTrip,
   PurchaseExpenseItem,
+  PurchaseNoteItem,
   ProductStockItem,
   ShiftRegisterSession,
 } from './types';
@@ -88,6 +89,9 @@ export default function App() {
   const [userProfile, setUserProfile] = useState<UserProfile>(storageService.getUserProfile());
   const [language, setLanguage] = useState<Language>(storageService.getLanguage());
   const [purchaseTrips, setPurchaseTrips] = useState<PurchaseTrip[]>([]);
+  const [purchaseNotes, setPurchaseNotes] = useState<PurchaseNoteItem[]>(() =>
+    storageService.getPurchaseNotes()
+  );
   const [products, setProducts] = useState<ProductStockItem[]>(() => storageService.getProducts());
   const totalStockSaleValue = useMemo(
     () =>
@@ -272,6 +276,7 @@ export default function App() {
     setCashEntries(storageService.getCashEntries());
     setCustomerDues(storageService.getCustomerDues());
     setPurchaseTrips(storageService.getPurchaseTrips());
+    setPurchaseNotes(storageService.getPurchaseNotes());
     setProducts(storageService.getProducts());
     setSettings(currentSettings);
     setUserProfile(prof);
@@ -656,6 +661,7 @@ export default function App() {
               setCashEntries(storageService.getCashEntries());
               setCustomerDues(storageService.getCustomerDues());
               setPurchaseTrips(storageService.getPurchaseTrips());
+              setPurchaseNotes(storageService.getPurchaseNotes());
               if (serverVault.settings) setSettings(serverVault.settings);
               storageService.setLocalLastActive(serverActive);
             }
@@ -758,6 +764,7 @@ export default function App() {
     let unsubCustomerDues = () => {};
     let unsubCashEntries = () => {};
     let unsubPurchaseTrips = () => {};
+    let unsubPurchaseNotes = () => {};
 
     const attachLiveListeners = () => {
       if (cancelled) return;
@@ -924,6 +931,28 @@ export default function App() {
           });
         }
       );
+
+      unsubPurchaseNotes = firebaseService.subscribePurchaseNotes(
+        activeStoreOwnerKey,
+        (remoteNotes, remoteDeletedIds) => {
+          if (cancelled) return;
+          const deletedSet = new Set(remoteDeletedIds || []);
+          setPurchaseNotes((prevNotes) => {
+            const map = new Map<string, PurchaseNoteItem>();
+            for (const n of prevNotes) {
+              if (!deletedSet.has(n.id)) map.set(n.id, n);
+            }
+            for (const n of remoteNotes || []) {
+              map.set(n.id, n);
+            }
+            const merged = Array.from(map.values()).sort(
+              (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+            );
+            storageService.savePurchaseNotesFromRemote(merged);
+            return merged;
+          });
+        }
+      );
     };
 
     // Ensure Firebase Auth session is active before attaching live listeners, with fast fallback
@@ -939,6 +968,7 @@ export default function App() {
       unsubCustomerDues();
       unsubCashEntries();
       unsubPurchaseTrips();
+      unsubPurchaseNotes();
     };
   }, [userProfile.isLoggedIn, userProfile.email, activeStoreOwnerKey]);
 
@@ -1516,6 +1546,7 @@ export default function App() {
     setCashEntries([]);
     setCustomerDues([]);
     setPurchaseTrips([]);
+    setPurchaseNotes([]);
     setSettings(storageService.getSettings());
     setIsOnboardingOpen(true);
     showToast(language === 'bn' ? 'লগআউট সফল হয়েছে' : 'Logged out successfully', 'info');
@@ -2502,6 +2533,44 @@ export default function App() {
     );
   };
 
+  const handleSavePurchaseNote = (input: {
+    id?: string;
+    title: string;
+    quantityNote?: string;
+    note?: string;
+    priority?: 'urgent' | 'normal';
+    status?: 'pending' | 'bought';
+  }) => {
+    const saved = storageService.savePurchaseNote(input);
+    setPurchaseNotes(storageService.getPurchaseNotes());
+    void firebaseService.syncPurchaseNote(saved, activeStoreOwnerKey, activeStoreOwnerKey);
+    showToast(
+      input.id
+        ? language === 'bn'
+          ? 'নোট আপডেট হয়েছে'
+          : 'Note updated'
+        : language === 'bn'
+        ? 'নতুন নোট সেভ হয়েছে'
+        : 'Purchase note saved',
+      'success'
+    );
+  };
+
+  const handleTogglePurchaseNote = (noteId: string) => {
+    const updated = storageService.togglePurchaseNoteStatus(noteId);
+    if (updated) {
+      setPurchaseNotes(storageService.getPurchaseNotes());
+      void firebaseService.syncPurchaseNote(updated, activeStoreOwnerKey, activeStoreOwnerKey);
+    }
+  };
+
+  const handleDeletePurchaseNote = (noteId: string) => {
+    storageService.deletePurchaseNote(noteId);
+    setPurchaseNotes(storageService.getPurchaseNotes());
+    void firebaseService.softDeletePurchaseNote(noteId, activeStoreOwnerKey, userProfile.name || userProfile.email);
+    showToast(language === 'bn' ? 'নোট মুছে ফেলা হয়েছে' : 'Note deleted', 'info');
+  };
+
   // Sync screen orientation lock/unlock whenever setting changes
   useEffect(() => {
     applyScreenOrientation(settings.screenOrientation || 'auto');
@@ -3451,6 +3520,7 @@ export default function App() {
           ) : (
             <PurchaseTripTab
               trips={purchaseTrips}
+              purchaseNotes={purchaseNotes}
               settings={settings}
               language={language}
               onOpenCalculator={() => setIsCalculatorOpen(true)}
@@ -3462,6 +3532,9 @@ export default function App() {
               onUpdateTripStatus={handleUpdateTripStatus}
               onDeleteTrip={handleDeletePurchaseTrip}
               onSyncTripToCashbook={handleSyncTripToCashbook}
+              onSavePurchaseNote={handleSavePurchaseNote}
+              onTogglePurchaseNote={handleTogglePurchaseNote}
+              onDeletePurchaseNote={handleDeletePurchaseNote}
               onPrintTripSlip={(bill) => {
                 setReceiptInitialTotalOnly(Boolean(settings.isTotalOnlySlip));
                 setReceiptBill(bill);

@@ -29,6 +29,7 @@ import {
   ProductStockItem,
   ThermalPrinterSettings,
   PurchaseTrip,
+  PurchaseNoteItem,
   UserProfile,
   StoreVendorAccount,
   SoftDeletedItem,
@@ -2312,6 +2313,97 @@ class FirebaseService {
     } catch (e: any) {
       console.warn('Firebase fetchPurchaseTrips notice:', e?.message || e);
       return [];
+    }
+  }
+
+  // ==========================================
+  // SHOP PURCHASE / OUT-OF-STOCK NOTES (/stores/{storeId}/purchase_notes)
+  // ==========================================
+  async syncPurchaseNote(note: PurchaseNoteItem, userId?: string, shopId?: string): Promise<boolean> {
+    try {
+      await this.ensureAuthenticated();
+      const uid = this.getEffectiveUserId(userId);
+      const safeStoreId = safeFirestoreDocId(shopId || uid, 'store');
+      const safeNoteId = safeFirestoreDocId(note.id, 'pnote');
+      const noteRef = doc(db, 'stores', safeStoreId, 'purchase_notes', safeNoteId);
+
+      const payload = sanitizeFirestorePayload({
+        ...note,
+        id: safeNoteId,
+        userId: uid,
+        storeId: shopId || uid,
+        isDeleted: Boolean(note.isDeleted),
+        deletedAt: note.deletedAt || null,
+        deletedBy: note.deletedBy || null,
+        syncedAt: new Date().toISOString(),
+      });
+
+      await setDoc(noteRef, payload, { merge: true });
+      return true;
+    } catch (e) {
+      console.warn('Firebase syncPurchaseNote error:', e);
+      return false;
+    }
+  }
+
+  async softDeletePurchaseNote(noteId: string, userId?: string, deletedBy?: string): Promise<boolean> {
+    try {
+      await this.ensureAuthenticated();
+      const uid = this.getEffectiveUserId(userId);
+      const safeStoreId = safeFirestoreDocId(uid, 'store');
+      const safeNoteId = safeFirestoreDocId(noteId, 'pnote');
+      const noteRef = doc(db, 'stores', safeStoreId, 'purchase_notes', safeNoteId);
+      await setDoc(
+        noteRef,
+        {
+          isDeleted: true,
+          deletedAt: new Date().toISOString(),
+          deletedBy: deletedBy || uid,
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
+      return true;
+    } catch (e) {
+      console.warn('Firebase softDeletePurchaseNote error:', e);
+      return false;
+    }
+  }
+
+  subscribePurchaseNotes(
+    userId: string | undefined,
+    onUpdate: (notes: PurchaseNoteItem[], remoteDeletedIds?: string[]) => void
+  ): () => void {
+    try {
+      const uid = this.getEffectiveUserId(userId);
+      const safeStoreId = safeFirestoreDocId(uid, 'store');
+      const notesRef = collection(db, 'stores', safeStoreId, 'purchase_notes');
+      return onSnapshot(
+        notesRef,
+        (snap) => {
+          const list: PurchaseNoteItem[] = [];
+          const remoteDeleted: string[] = [];
+          snap.forEach((d) => {
+            const data = d.data() as any;
+            if (data.isDeleted === true) {
+              if (data.id) remoteDeleted.push(String(data.id));
+              remoteDeleted.push(d.id);
+              return;
+            }
+            list.push(data as PurchaseNoteItem);
+          });
+          onUpdate(
+            list.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)),
+            remoteDeleted
+          );
+        },
+        (err) => {
+          console.warn('Firebase subscribePurchaseNotes listener notice:', err);
+        }
+      );
+    } catch (e) {
+      console.warn('Failed to start purchase_notes listener:', e);
+      return () => {};
     }
   }
 

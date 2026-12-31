@@ -20,6 +20,7 @@ import {
   ShiftRegisterSession,
   LoyaltyCustomer,
   LoyaltyTier,
+  PurchaseNoteItem,
 } from '../types';
 import { bengaliToEnglishDigits } from '../utils/barcodeUtils';
 
@@ -40,6 +41,7 @@ const STORAGE_KEYS = {
   HELD_BILLS: 'simple_pos_held_bills_v1',
   SHIFTS: 'simple_pos_shift_sessions_v1',
   LOYALTY_CUSTOMERS: 'simple_pos_loyalty_customers_v1',
+  PURCHASE_NOTES: 'simple_pos_purchase_notes_v1',
 };
 
 export interface SyncedBarcodeEntry {
@@ -77,6 +79,7 @@ export interface AccountVaultData {
   cashEntries: CashEntry[];
   customerDues: CustomerDue[];
   purchaseTrips: PurchaseTrip[];
+  purchaseNotes?: PurchaseNoteItem[];
   products?: ProductStockItem[];
   staffMembers?: StaffMember[];
   lastActive: number;
@@ -1531,6 +1534,13 @@ class StorageService {
       if (Array.isArray(serverVault.purchaseTrips)) {
         localStorage.setItem(STORAGE_KEYS.PURCHASES, JSON.stringify(serverVault.purchaseTrips));
       }
+      if (Array.isArray(serverVault.purchaseNotes)) {
+        const localNotes = this.getPurchaseNotes();
+        const serverIds = new Set(serverVault.purchaseNotes.map((n) => n.id));
+        const localOnly = localNotes.filter((n) => !serverIds.has(n.id) && !n.isDeleted);
+        const mergedNotes = [...localOnly, ...serverVault.purchaseNotes.filter((n) => !n.isDeleted)];
+        localStorage.setItem(STORAGE_KEYS.PURCHASE_NOTES, JSON.stringify(mergedNotes));
+      }
       if (Array.isArray(serverVault.products)) {
         const activeProds = serverVault.products.filter((p) => !deletedProds.has(p.id));
         localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(activeProds));
@@ -1761,6 +1771,7 @@ class StorageService {
       const cashEntries = this.getCashEntries();
       const customerDues = this.getCustomerDues();
       const purchaseTrips = this.getPurchaseTrips();
+      const purchaseNotes = this.getPurchaseNotes();
       const products = this.getProducts();
       const staffMembers = this.getStaffMembers();
 
@@ -1778,6 +1789,7 @@ class StorageService {
         cashEntries,
         customerDues,
         purchaseTrips,
+        purchaseNotes,
         products,
         staffMembers,
         lastActive: Date.now(),
@@ -1837,6 +1849,9 @@ class StorageService {
               }
               if (Array.isArray(serverVault.purchaseTrips)) {
                 localStorage.setItem(STORAGE_KEYS.PURCHASES, JSON.stringify(serverVault.purchaseTrips));
+              }
+              if (Array.isArray(serverVault.purchaseNotes)) {
+                localStorage.setItem(STORAGE_KEYS.PURCHASE_NOTES, JSON.stringify(serverVault.purchaseNotes));
               }
               if (Array.isArray(serverVault.products)) {
                 localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(serverVault.products));
@@ -1918,6 +1933,9 @@ class StorageService {
       }
       if (Array.isArray(vault.purchaseTrips)) {
         localStorage.setItem(STORAGE_KEYS.PURCHASES, JSON.stringify(vault.purchaseTrips));
+      }
+      if (Array.isArray(vault.purchaseNotes)) {
+        localStorage.setItem(STORAGE_KEYS.PURCHASE_NOTES, JSON.stringify(vault.purchaseNotes));
       }
       if (Array.isArray(vault.products)) {
         localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(vault.products));
@@ -2167,6 +2185,7 @@ class StorageService {
     localStorage.removeItem(STORAGE_KEYS.CASHBOOK);
     localStorage.removeItem(STORAGE_KEYS.DUES);
     localStorage.removeItem(STORAGE_KEYS.PURCHASES);
+    localStorage.removeItem(STORAGE_KEYS.PURCHASE_NOTES);
     localStorage.removeItem(STORAGE_KEYS.SETTINGS);
     localStorage.removeItem(STORAGE_KEYS.SYNCED_BARCODES);
     localStorage.removeItem('thermal_pos_store_owner_email');
@@ -2546,6 +2565,105 @@ class StorageService {
     }
     const remaining = trips.filter((t) => t.id !== tripId);
     this.savePurchaseTrips(remaining);
+  }
+
+  // --- SHOP OUT-OF-STOCK / RESTOCK PURCHASE NOTES ---
+  getPurchaseNotes(): PurchaseNoteItem[] {
+    try {
+      const data = localStorage.getItem(STORAGE_KEYS.PURCHASE_NOTES);
+      if (!data) return [];
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((n: PurchaseNoteItem) => !n.isDeleted);
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  }
+
+  savePurchaseNotes(notes: PurchaseNoteItem[]): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.PURCHASE_NOTES, JSON.stringify(notes));
+      this.syncActiveAccountVault();
+    } catch (e) {
+      console.error('Failed to save purchase notes:', e);
+    }
+  }
+
+  savePurchaseNotesFromRemote(notes: PurchaseNoteItem[]): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.PURCHASE_NOTES, JSON.stringify(notes));
+    } catch {}
+  }
+
+  savePurchaseNote(input: {
+    id?: string;
+    title: string;
+    quantityNote?: string;
+    note?: string;
+    priority?: 'urgent' | 'normal';
+    status?: 'pending' | 'bought';
+  }): PurchaseNoteItem {
+    const notes = this.getPurchaseNotes();
+    const now = Date.now();
+    const dateFormatted =
+      new Date(now).toLocaleDateString() +
+      ' ' +
+      new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    if (input.id) {
+      const idx = notes.findIndex((n) => n.id === input.id);
+      if (idx >= 0) {
+        const updated: PurchaseNoteItem = {
+          ...notes[idx],
+          title: input.title.trim(),
+          quantityNote: input.quantityNote?.trim() || undefined,
+          note: input.note?.trim() || undefined,
+          priority: input.priority || notes[idx].priority || 'normal',
+          status: input.status || notes[idx].status,
+          updatedAt: now,
+        };
+        notes[idx] = updated;
+        this.savePurchaseNotes(notes);
+        return updated;
+      }
+    }
+
+    const newItem: PurchaseNoteItem = {
+      id: `pnote-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      title: input.title.trim(),
+      quantityNote: input.quantityNote?.trim() || undefined,
+      note: input.note?.trim() || undefined,
+      priority: input.priority || 'normal',
+      status: input.status || 'pending',
+      createdAt: now,
+      updatedAt: now,
+      dateFormatted,
+    };
+    notes.unshift(newItem);
+    this.savePurchaseNotes(notes);
+    return newItem;
+  }
+
+  togglePurchaseNoteStatus(noteId: string): PurchaseNoteItem | null {
+    const notes = this.getPurchaseNotes();
+    const idx = notes.findIndex((n) => n.id === noteId);
+    if (idx < 0) return null;
+    const nextStatus = notes[idx].status === 'pending' ? 'bought' : 'pending';
+    const updated: PurchaseNoteItem = {
+      ...notes[idx],
+      status: nextStatus,
+      updatedAt: Date.now(),
+    };
+    notes[idx] = updated;
+    this.savePurchaseNotes(notes);
+    return updated;
+  }
+
+  deletePurchaseNote(noteId: string): void {
+    const notes = this.getPurchaseNotes().filter((n) => n.id !== noteId);
+    this.savePurchaseNotes(notes);
   }
 
   // --- PRODUCT STOCK & INVENTORY ---
@@ -3012,6 +3130,7 @@ class StorageService {
       customerDues: this.getCustomerDues(),
       cashEntries: this.getCashEntries(),
       purchaseTrips: this.getPurchaseTrips(),
+      purchaseNotes: this.getPurchaseNotes(),
       products: this.getProducts(),
       settings: this.getSettings(),
       user: this.getUserProfile(),
@@ -3054,6 +3173,9 @@ class StorageService {
       }
       if (data.purchaseTrips && Array.isArray(data.purchaseTrips)) {
         localStorage.setItem(STORAGE_KEYS.PURCHASES, JSON.stringify(data.purchaseTrips));
+      }
+      if (data.purchaseNotes && Array.isArray(data.purchaseNotes)) {
+        localStorage.setItem(STORAGE_KEYS.PURCHASE_NOTES, JSON.stringify(data.purchaseNotes));
       }
       if (data.products && Array.isArray(data.products)) {
         localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(data.products));

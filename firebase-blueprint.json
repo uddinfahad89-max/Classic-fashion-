@@ -104,6 +104,23 @@
       },
       "required": ["id", "storeId"]
     },
+    "PurchaseNote": {
+      "title": "PurchaseNote",
+      "description": "Shop out-of-stock and restock reminder notes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "quantityNote": { "type": "string" },
+        "note": { "type": "string" },
+        "priority": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "storeId": { "type": "string" }
+      },
+      "required": ["id", "title", "status", "storeId"]
+    },
     "RemoteScanRoom": {
       "title": "RemoteScanRoom",
       "description": "Cross-device Mobile-to-Tablet scanner pairing presence room",
@@ -175,6 +192,10 @@
     "/purchase_trips/{tripId}": {
       "schema": "PurchaseTrip",
       "description": "Owner wholesale purchase trips"
+    },
+    "/stores/{storeId}/purchase_notes/{noteId}": {
+      "schema": "PurchaseNote",
+      "description": "Shop out-of-stock and restock notes inside Purchase tab"
     }
   }
 }
