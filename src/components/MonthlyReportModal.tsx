@@ -5,6 +5,8 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  ChevronDown,
   Download,
   Printer,
   ArrowDownLeft,
@@ -93,6 +95,22 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
   const [showAllDaysOfMonth, setShowAllDaysOfMonth] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isPrintingReport, setIsPrintingReport] = useState(false);
+  const [showFooterBreakdown, setShowFooterBreakdown] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('monthly_report_show_footer_totals_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('monthly_report_show_footer_totals_v1', showFooterBreakdown ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [showFooterBreakdown]);
 
   useEffect(() => {
     if (isOpen && initialMonth) {
@@ -1005,6 +1023,33 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
                           </tr>
                         ))}
                       </tbody>
+                      <tfoot>
+                        <tr className="bg-stone-100 border-t-2 border-stone-300 font-black text-stone-900">
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            {isBn ? 'মোট' : 'TOTAL'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-stone-700">
+                            {summary.salesCount}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-blue-700 whitespace-nowrap">
+                            {formatMoney(summary.totalBilledSales)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-emerald-700 whitespace-nowrap">
+                            +{formatMoney(summary.totalCashIn)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-rose-700 whitespace-nowrap">
+                            -{formatMoney(summary.totalCashOut)}
+                          </td>
+                          <td
+                            className={`py-2.5 px-3 text-right font-mono whitespace-nowrap ${
+                              summary.netCash >= 0 ? 'text-stone-900' : 'text-rose-700'
+                            }`}
+                          >
+                            {summary.netCash >= 0 ? '+' : ''}
+                            {formatMoney(summary.netCash)}
+                          </td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 )}
@@ -1129,24 +1174,106 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
             )}
           </div>
 
-          {/* Footer */}
-          <div className="px-4 py-3 bg-white border-t border-stone-200 flex items-center justify-between gap-2 shrink-0">
-            <div className="text-xs text-stone-600 font-semibold truncate">
-              {monthLabel}:{' '}
-              <span className="font-mono font-black text-stone-900">
-                {summary.salesCount} {isBn ? 'বিল' : 'bills'} • {isBn ? 'নেট' : 'Net'}{' '}
-                {summary.netCash >= 0 ? '+' : ''}
-                {formatMoney(summary.netCash)}
-              </span>
-            </div>
+          {/* Footer with Separate Summary Totals & Toggle Option */}
+          <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 bg-white border-t border-stone-200 shrink-0 space-y-2 shadow-[0_-2px_10px_rgba(0,0,0,0.04)]">
+            {showFooterBreakdown && (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2">
+                <div className="bg-blue-50/90 border border-blue-200/80 rounded-xl px-2.5 py-1.5">
+                  <span className="text-[10px] font-bold text-blue-700 block leading-tight">
+                    {isBn ? 'মোট সেল (Sales)' : 'Total Sale'}
+                  </span>
+                  <span className="text-xs sm:text-sm font-black font-mono text-blue-900 whitespace-nowrap">
+                    {formatMoney(summary.totalBilledSales)}
+                  </span>
+                </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer transition-colors shrink-0"
-            >
-              {isBn ? 'বন্ধ করুন' : 'Close'}
-            </button>
+                <div className="bg-emerald-50/90 border border-emerald-200/80 rounded-xl px-2.5 py-1.5">
+                  <span className="text-[10px] font-bold text-emerald-700 block leading-tight">
+                    {isBn ? 'মোট ক্যাশ ইন' : 'Total Cash In'}
+                  </span>
+                  <span className="text-xs sm:text-sm font-black font-mono text-emerald-800 whitespace-nowrap">
+                    +{formatMoney(summary.totalCashIn)}
+                  </span>
+                </div>
+
+                <div className="bg-rose-50/90 border border-rose-200/80 rounded-xl px-2.5 py-1.5">
+                  <span className="text-[10px] font-bold text-rose-700 block leading-tight">
+                    {isBn ? 'ক্যাশ আউট (খরচ)' : 'Cash Out'}
+                  </span>
+                  <span className="text-xs sm:text-sm font-black font-mono text-rose-800 whitespace-nowrap">
+                    -{formatMoney(summary.totalCashOut)}
+                  </span>
+                </div>
+
+                <div className="bg-amber-50/90 border border-amber-200/80 rounded-xl px-2.5 py-1.5">
+                  <span className="text-[10px] font-bold text-amber-800 block leading-tight">
+                    {isBn ? 'বাকি (Due)' : 'Total Due'}
+                  </span>
+                  <span className="text-xs sm:text-sm font-black font-mono text-amber-900 whitespace-nowrap">
+                    {formatMoney(summary.dueSales)}
+                  </span>
+                </div>
+
+                <div className="bg-stone-100 border border-stone-300 rounded-xl px-2.5 py-1.5 col-span-2 sm:col-span-1">
+                  <span className="text-[10px] font-bold text-stone-600 block leading-tight">
+                    {isBn ? 'নেট ব্যালেন্স' : 'Net Balance'}
+                  </span>
+                  <span
+                    className={`text-xs sm:text-sm font-black font-mono whitespace-nowrap ${
+                      summary.netCash >= 0 ? 'text-stone-900' : 'text-rose-700'
+                    }`}
+                  >
+                    {summary.netCash >= 0 ? '+' : ''}
+                    {formatMoney(summary.netCash)}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <div className="text-xs text-stone-600 font-semibold">
+                  {monthLabel}:{' '}
+                  <span className="font-mono font-black text-stone-900">
+                    {summary.salesCount} {isBn ? 'বিল' : 'bills'}
+                    {!showFooterBreakdown && (
+                      <>
+                        {' '}• {isBn ? 'নেট' : 'Net'}{' '}
+                        {summary.netCash >= 0 ? '+' : ''}
+                        {formatMoney(summary.netCash)}
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                <button
+                  id="btn-toggle-monthly-footer-totals"
+                  type="button"
+                  onClick={() => setShowFooterBreakdown((prev) => !prev)}
+                  className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 border border-stone-200 text-[11px] font-bold text-stone-700 flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                >
+                  {showFooterBreakdown ? (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'সারাংশ লুকান' : 'Hide Totals'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'আলাদা টোটাল দেখান' : 'Show Totals'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer transition-colors shrink-0"
+              >
+                {isBn ? 'বন্ধ করুন' : 'Close'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
